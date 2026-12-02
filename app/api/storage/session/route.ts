@@ -160,7 +160,7 @@ export async function POST(req: NextRequest) {
       .map((h: any) => ({
         id: String(h.id || "").slice(0, 40),
         timestamp: String(h.timestamp || new Date().toISOString()),
-        type: ["qa", "task", "note", "system_update", "quiz", "markers"].includes(h.type) ? h.type : "note",
+        type: ["qa", "task", "note", "system_update", "quiz", "markers", "marks"].includes(h.type) ? h.type : "note",
         title: String(h.title || "").slice(0, 200),
         content: String(h.content || "").slice(0, 10000),
       }));

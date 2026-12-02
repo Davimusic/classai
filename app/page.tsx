@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { AttachmentPreview } from "./components/AttachmentPreview";
 import { ModalProvider, useModal } from "./components/Modal";
 
@@ -22,7 +22,7 @@ type Attachment = {
 
 type SessionHistoryItem = {
   id: string; timestamp: string;
-  type: "qa" | "task" | "note" | "system_update" | "quiz" | "markers";
+  type: "qa" | "task" | "note" | "system_update" | "quiz" | "markers" | "marks";
   title: string; content: string;
 };
 
@@ -32,19 +32,25 @@ type SavedSession = {
 };
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
-type HistoryFilter = "all" | "qa" | "task" | "note" | "quiz" | "markers" | "system";
+type HistoryFilter = "all" | "qa" | "task" | "note" | "quiz" | "markers" | "marks" | "system";
 
 type ParsedChunk = 
   | { type: 'text'; content: string }
   | { type: 'citation'; kind: 'audio' | 'pdf' | 'midi' | 'video' | 'att_audio'; id: string; label: string; value: any; fragment?: { text: string; page: number; docName: string } };
 
-type Toast = { message: string; type: 'success' | 'error' | 'info' } | null;
+type Toast = { message: string; type: 'success' | 'error' | 'info' | 'warning' } | null;
+
+type SessionDraft = {
+  transcription: string; segments: Segment[]; history: SessionHistoryItem[];
+  markers: Marker[]; draftName: string; draftTags: string;
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CONSTANTES Y HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
 const MAX_SECONDS = 7200; const MAX_UPLOAD_SECONDS = 7500; const WARN_REMAINING = 20 * 60;
 const CHUNK_SECONDS = 120; const PEAK_STEP = 0.2; const LETTERS = ["A", "B", "C", "D"];
+const DRAFT_KEY = "nexus-draft";
 
 const fmt = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60);
@@ -53,6 +59,13 @@ const fmt = (s: number) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const generateDefaultTitle = () => "Sesión del " + new Date().toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" });
 const sysEvent = (title: string, content: string): SessionHistoryItem => ({ id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "system_update", title, content });
+// Referencia clave del quiz: hash determinista del contenido (preguntas en orden)
+const quizFingerprint = (qs: QuizQ[]) => {
+  const s = JSON.stringify(qs.map((q) => [q.question, q.options, q.correct]));
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return "qz-" + (h >>> 0).toString(36) + "-" + s.length.toString(36);
+};
 
 async function decodeToMono(blob: Blob): Promise<{ samples: Int16Array; rate: number }> {
   const buf = await blob.arrayBuffer();
@@ -180,6 +193,120 @@ export default function Home() {
   return <ModalProvider><HomeInner /></ModalProvider>;
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SCROLL AREA CON FADE (degradado arriba/abajo que aparece solo si hay scroll)
+// ═══════════════════════════════════════════════════════════════════════════
+function ScrollArea({
+  children,
+  className = "",
+  maxHeight = "60vh",
+  dark = false,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  maxHeight?: string;
+  dark?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [canUp, setCanUp] = useState(false);
+  const [canDown, setCanDown] = useState(false);
+
+  const update = () => {
+    const el = ref.current;
+    if (!el) return;
+    setCanUp(el.scrollTop > 4);
+    setCanDown(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
+  };
+
+  useEffect(() => {
+    update();
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [children]);
+
+  const fromBg = dark ? "from-zinc-900/60" : "from-zinc-50";
+
+  return (
+    <div className={`relative ${className}`}>
+      {canUp && (
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b ${fromBg} to-transparent transition-opacity`}
+          aria-hidden
+        />
+      )}
+      <div
+        ref={ref}
+        onScroll={update}
+        style={{ maxHeight }}
+        className="overflow-y-auto overscroll-contain [scrollbar-width:thin]"
+      >
+        {children}
+      </div>
+      {canDown && (
+        <div
+          className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t ${fromBg} to-transparent transition-opacity`}
+          aria-hidden
+        />
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PANEL ACORDEÓN CON ANIMACIÓN SUAVE (CSS Grid)
+// ═══════════════════════════════════════════════════════════════════════════
+function Panel({
+  open,
+  onToggle,
+  title,
+  badge,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  title: React.ReactNode;
+  badge?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-3xl border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        className={`flex w-full min-h-[3rem] cursor-pointer items-center justify-between px-5 py-4 text-sm font-medium text-zinc-600 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 ${focusRing}`}
+        aria-expanded={open}
+      >
+        <span className="flex items-center gap-2">
+          <span>{title}</span>
+          {badge !== undefined && badge !== null && badge !== 0 ? (
+            <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+              {badge}
+            </span>
+          ) : null}
+        </span>
+        <span
+          className="shrink-0 transition-transform duration-300 ease-in-out"
+          style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)" }}
+        >
+          <ChevronIcon />
+        </span>
+      </button>
+      <div
+        className="grid transition-[grid-template-rows] duration-300 ease-in-out"
+        style={{ gridTemplateRows: open ? "1fr" : "0fr" }}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="space-y-3 px-5 pb-5 pt-1">{children}</div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function HomeInner() {
   const modal = useModal();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -196,6 +323,7 @@ function HomeInner() {
     try { localStorage.setItem("theme", isDarkMode ? "dark" : "light"); } catch {}
   }, [isDarkMode, themeReady]);
 
+  // ── Grabación y audio ──────────────────────────────────────────────────────
   const [isRecording, setIsRecording] = useState(false);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -212,6 +340,8 @@ function HomeInner() {
   const [customPrompt, setCustomPrompt] = useState("");
   const [mode, setMode] = useState<Mode>("answer");
   const [copied, setCopied] = useState("");
+
+  // ── Persistencia ───────────────────────────────────────────────────────────
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [saveError, setSaveError] = useState("");
   const [saveWarning, setSaveWarning] = useState("");
@@ -228,19 +358,8 @@ function HomeInner() {
   const titleRef = useRef(""); const createdAtRef = useRef(""); const durationRef = useRef(0);
   const transcriptRef = useRef<{ text: string; segments: Segment[] }>({ text: "", segments: [] });
 
+  // ── Reproductor principal / marcadores ─────────────────────────────────────
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [readingFiles, setReadingFiles] = useState(false);
-  
-  // CORRECCIÓN: Modal para archivos de apoyo (reemplaza la expansión inline)
-  const [attachmentModalData, setAttachmentModalData] = useState<Attachment | null>(null);
-  // CORRECCIÓN: Modal para citas de PDF con índice
-  const [pdfCitationModalData, setPdfCitationModalData] = useState<{ fragment: { text: string; page: number; docName: string }; allCitations: ParsedChunk[] } | null>(null);
-  
-  const supportingFilesRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
-  const promptRef = useRef<HTMLTextAreaElement>(null);
-
   const [peaksVersion, setPeaksVersion] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -249,8 +368,13 @@ function HomeInner() {
   const [activeId, setActiveId] = useState<number | null>(null);
   const [markersLoading, setMarkersLoading] = useState(false);
   const [markersError, setMarkersError] = useState("");
+  const [marksSavedId, setMarksSavedId] = useState<string | null>(null);
+  const [savingMarks, setSavingMarks] = useState(false);
   const markersReqRef = useRef(0);
+  const lastTopicsRef = useRef<Marker[]>([]);
+  const lastMarksQueryRef = useRef("");
 
+  // ── Quiz ───────────────────────────────────────────────────────────────────
   const [quiz, setQuiz] = useState<QuizQ[]>([]);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
   const [qIndex, setQIndex] = useState(0);
@@ -258,8 +382,23 @@ function HomeInner() {
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState("");
   const quizReqRef = useRef(0);
-  const [isQuizFromHistory, setIsQuizFromHistory] = useState(false); // CORRECCIÓN: Flag para quizzes cargados
+  const [isQuizFromHistory, setIsQuizFromHistory] = useState(false);
+  const isQuizSaved = (qs: QuizQ[]) => {
+  if (qs.length === 0) return false;
+  const id = quizFingerprint(qs);
+  return sessionHistory.some((h) => {
+    if (h.type !== "quiz") return false;
+        try {
+          const d = JSON.parse(h.content);
+          if (d.quizId) return d.quizId === id;
+          // compatibilidad: quizzes viejos guardados sin quizId
+          if (Array.isArray(d.questions)) return quizFingerprint(d.questions) === id;
+          return false;
+        } catch { return false; }
+      });
+    };
 
+  // ── Conectividad / dictado ─────────────────────────────────────────────────
   const [online, setOnline] = useState(true);
   const [health, setHealth] = useState<{ groq: boolean; gemini: boolean } | null>(null);
   const [micLost, setMicLost] = useState(false);
@@ -274,11 +413,21 @@ function HomeInner() {
   const liveGotResultRef = useRef(false);
   const liveStoppedByUserRef = useRef(false);
 
+  // ── Historial / citas / adjuntos ───────────────────────────────────────────
   const [sessionHistory, setSessionHistory] = useState<SessionHistoryItem[]>([]);
   const [parsedCitations, setParsedCitations] = useState<ParsedChunk[]>([]);
   const [toast, setToast] = useState<Toast>(null);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
-  const targetEndTimeRef = useRef<number | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [readingFiles, setReadingFiles] = useState(false);
+  const [attachmentModalData, setAttachmentModalData] = useState<Attachment | null>(null);
+  const [pdfCitationModalData, setPdfCitationModalData] = useState<{ fragment: { text: string; page: number; docName: string }; allCitations: ParsedChunk[] } | null>(null);
+  const [pdfView, setPdfView] = useState<"fragment" | "document">("fragment");
+  const [quickSaving, setQuickSaving] = useState(false);
+
+  const supportingFilesRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
 
   const peaksRef = useRef<number[]>([]);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -294,7 +443,22 @@ function HomeInner() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const startTimeRef = useRef(0);
   const wakeRef = useRef<any>(null);
+  const targetEndTimeRef = useRef<number | null>(null);
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // HELPERS GLOBALES
+  // ═════════════════════════════════════════════════════════════════════════
+  const showError = useCallback((title: string, err: unknown) => {
+    modal.alert({ title, message: err instanceof Error ? err.message : "Fallo de conexión.", variant: "danger" });
+  }, [modal]);
+
+  const hasUnsavedWork =
+    !!audioBlob || !!transcription || sessionHistory.length > 0 ||
+    markers.length > 0 || attachments.length > 0;
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // EFECTOS GENERALES
+  // ═════════════════════════════════════════════════════════════════════════
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
   useEffect(() => { return () => { if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel(); }; }, []);
 
@@ -307,13 +471,59 @@ function HomeInner() {
     return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
   }, []);
 
+  // FIX #8: advertir al cerrar la pestaña con trabajo sin guardar (diálogo nativo)
   useEffect(() => {
-    // CORRECCIÓN: Proteger también durante uploads (saveStatus === "saving")
-    const need = isRecording || isProcessing || preparing || saveStatus === "saving" || (!!audioBlob && !transcription && saveStatus !== "saved");
+    const need = isRecording || isProcessing || preparing || saveStatus === "saving" || (hasUnsavedWork && saveStatus !== "saved");
     if (!need) return;
     const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
-  }, [isRecording, isProcessing, preparing, audioBlob, transcription, saveStatus]);
+  }, [isRecording, isProcessing, preparing, saveStatus, hasUnsavedWork]);
+
+  // FIX #8: red de seguridad — ofrecer recuperar el borrador local al entrar
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw) as SessionDraft;
+      if (!d || (!d.transcription && !(d.history || []).length && !(d.markers || []).length)) return;
+      (async () => {
+        const ok = await modal.confirm({
+          title: "Sesión sin guardar",
+          message: `Encontré un borrador de "${d.draftName || "sesión sin nombre"}" que nunca se guardó en la nube. ¿Quieres recuperarlo?`,
+          confirmText: "Recuperar", cancelText: "Descartar", variant: "warning",
+        });
+        if (cancelled) return;
+        if (!ok) { try { localStorage.removeItem(DRAFT_KEY); } catch {} return; }
+        const text = String(d.transcription || ""); const segs = Array.isArray(d.segments) ? d.segments : [];
+        setTranscription(text); setSegments(segs); transcriptRef.current = { text, segments: segs };
+        setSessionHistory(Array.isArray(d.history) ? d.history : []);
+        setMarkers(Array.isArray(d.markers) ? d.markers : []);
+        if (d.draftName) { setDraftName(d.draftName); titleRef.current = d.draftName; }
+        if (d.draftTags) setDraftTags(d.draftTags);
+        setToast({ message: "📝 Borrador recuperado. No olvides guardar la sesión en la nube.", type: "info" });
+      })();
+    } catch { /* borrador corrupto: ignorar */ }
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // FIX #8: autosave del borrador local mientras hay trabajo sin guardar
+  useEffect(() => {
+    if (!hasUnsavedWork || saveStatus === "saved") return;
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+          transcription, segments, history: sessionHistory, markers, draftName, draftTags,
+        } satisfies SessionDraft));
+      } catch {}
+    }, 800);
+    return () => clearTimeout(t);
+  }, [transcription, segments, sessionHistory, markers, draftName, draftTags, hasUnsavedWork, saveStatus]);
+
+  useEffect(() => {
+    if (saveStatus === "saved") { try { localStorage.removeItem(DRAFT_KEY); } catch {} }
+  }, [saveStatus]);
 
   useEffect(() => {
     if (!isRecording) { setBatteryLow(false); return; }
@@ -329,6 +539,9 @@ function HomeInner() {
 
   useEffect(() => { const el = promptRef.current; if (!el) return; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 160) + "px"; }, [customPrompt, mode]);
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // PDF: EXTRACCIÓN DE TEXTO
+  // ═════════════════════════════════════════════════════════════════════════
   const extractPdfText = async (file: File) => {
     const pdfjs = await import("pdfjs-dist"); pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
     const data = new Uint8Array(await file.arrayBuffer()); const pdf = await pdfjs.getDocument({ data }).promise;
@@ -340,6 +553,18 @@ function HomeInner() {
     }
     return { text: text.trim(), pages: pdf.numPages };
   };
+
+  const [openPanel, setOpenPanel] = useState<"tools" | "transcript" | "history" | "files" | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ADJUNTOS
+  // ═════════════════════════════════════════════════════════════════════════
+  const togglePanel = (p: "tools" | "transcript" | "history" | "files") =>
+  setOpenPanel((cur) => (cur === p ? null : p));
+
+  const toggleExpanded = (id: string) =>
+  setExpandedId((cur) => (cur === id ? null : id));
 
   const handleSupportingFilesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -381,7 +606,7 @@ function HomeInner() {
         if (failed.length) setSaveWarning(`No se pudo subir: ${failed.join(", ")}`);
         else setToast({ message: `✅ ${okNames.length} archivo(s) guardado(s)`, type: 'success' });
         setSaveStatus("saved"); refreshSessions();
-      } catch { setSaveStatus("error"); setSaveError("No se pudieron guardar los archivos."); }
+      } catch (err) { setSaveStatus("error"); showError("No se pudieron guardar los archivos", err); }
       finally { setSaveProgress(""); }
     } else if (pairs.length > 0) { setToast({ message: `📎 ${pairs.length} archivo(s) añadido(s) localmente`, type: 'info' }); }
   };
@@ -396,9 +621,17 @@ function HomeInner() {
       try {
         await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), updated.filter(a => a.b2Key || a.type === "pdf"), hist, markers);
         setToast({ message: "✅ Archivo eliminado", type: 'success' }); refreshSessions();
-      } catch { setSaveWarning("No se pudo actualizar la sesión."); }
+      } catch (err) { showError("No se pudo actualizar la sesión", err); }
     }
   };
+
+ 
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // SESIONES: LISTAR / GUARDAR / ABRIR / BORRAR
+  // ═════════════════════════════════════════════════════════════════════════
+
+  
 
   const refreshSessions = async () => {
     setSessionsLoading(true); setSessionsError("");
@@ -468,6 +701,7 @@ function HomeInner() {
       setToast({ message: "✅ Sesión guardada", type: 'success' }); refreshSessions();
     } catch (err) {
       console.error(err); setSaveStatus("error"); setSaveError(err instanceof Error ? err.message : "No se pudo guardar."); setSaveProgress("");
+      showError("No se pudo guardar la sesión", err);
     }
   };
 
@@ -482,13 +716,14 @@ function HomeInner() {
       transcriptRef.current = { text: d.transcription || "", segments: d.segments || [] };
       setAttachments(d.attachments || []); setSessionHistory(d.history || []);
       setMarkers(d.markers || []);
+      if (Array.isArray(d.markers) && d.markers.length > 0) lastTopicsRef.current = d.markers;
       setDraftName(d.title || ""); setDraftTags((d.tags || []).join(", "));
       peaksRef.current = (d.peaks || []).map((p: number) => p / 100);
       setAudioDuration(d.duration || 0); setPeaksVersion((v) => v + 1);
       setAudioUrl(d.audioUrl); setSaveStatus("saved");
       if (d.transcription) { setTranscription(d.transcription); setSegments(d.segments || []); }
       else { const blob = await (await fetch(d.audioUrl)).blob(); setAudioBlob(blob); await prepareAudio(blob, false); }
-    } catch (err) { resetRecording(); await modal.alert({ title: "Error", message: err instanceof Error ? err.message : "No pude abrir esta sesión.", variant: "danger" }); }
+    } catch (err) { resetRecording(); showError("No pude abrir esta sesión", err); }
     finally { setOpeningId(""); }
   };
 
@@ -499,6 +734,9 @@ function HomeInner() {
     catch { await modal.alert({ title: "Error", message: "No se pudo borrar.", variant: "danger" }); }
   };
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // AUDIO: PREPARACIÓN / GRABACIÓN
+  // ═════════════════════════════════════════════════════════════════════════
   const prepareAudio = async (blob: Blob, isUpload: boolean) => {
     setPreparing(true); setPrepareError(""); setAudioReady(false);
     try {
@@ -554,13 +792,13 @@ function HomeInner() {
     wakeRef.current?.release?.().catch?.(() => {}); wakeRef.current = null;
   };
 
+  // FIX #8: salir consciente de la consecuencia (modal propio en navegación interna)
   const handleNewSession = async () => {
-    // CORRECCIÓN: Advertir si hay uploads en progreso
     if (saveStatus === "saving") {
       const ok = await modal.confirm({ title: "Guardando archivos", message: "Hay archivos subiendo a la nube. Si sales ahora, se perderán. ¿Continuar?", confirmText: "Sí, salir", variant: "warning" });
       if (!ok) return;
-    } else if (saveStatus !== "saved" && audioBlob) {
-      const ok = await modal.confirm({ title: "¿Descartar sesión actual?", message: "Tienes una sesión activa sin guardar. Se perderán los cambios.", confirmText: "Sí, descartar", variant: "warning" });
+    } else if (saveStatus !== "saved" && hasUnsavedWork) {
+      const ok = await modal.confirm({ title: "¿Descartar sesión actual?", message: "Tienes cambios sin guardar en la nube (transcripción, notas, temas o archivos). Si sales, se perderán definitivamente.", confirmText: "Sí, descartar todo", variant: "danger" });
       if (!ok) return;
     }
     resetRecording();
@@ -578,8 +816,14 @@ function HomeInner() {
     transcriptRef.current = { text: "", segments: [] };
     setSaveStatus("idle"); setSaveError(""); setSaveWarning(""); setAttachments([]); setDraftName(""); setDraftTags("");
     setSessionHistory([]); setOpeningId(""); setAttachmentModalData(null); setPdfCitationModalData(null); setParsedCitations([]);
+    setPdfView("fragment"); setQuickSaving(false); lastTopicsRef.current = []; setMarksSavedId(null); setSavingMarks(false); lastMarksQueryRef.current = "";
+    setOpenPanel(null); setExpandedId(null);
+    try { localStorage.removeItem(DRAFT_KEY); } catch {}
   };
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // REPRODUCCIÓN PRINCIPAL
+  // ═════════════════════════════════════════════════════════════════════════
   const onLoadedMetadata = () => { const a = audioRef.current; if (a && a.duration === Infinity) { a.currentTime = 1e101; const fix = () => { a.removeEventListener("timeupdate", fix); a.currentTime = 0; }; a.addEventListener("timeupdate", fix); } };
   const togglePlay = () => { const a = audioRef.current; if (!a) return; if (a.paused) a.play().catch(() => {}); else a.pause(); };
   const seekTo = (t: number) => { const a = audioRef.current; if (!a) return; queueRef.current = []; activeRef.current = null; setActiveId(null); a.currentTime = Math.max(0, t); setCurrentTime(a.currentTime); };
@@ -587,7 +831,7 @@ function HomeInner() {
   const playMarker = (m: Marker) => { queueRef.current = []; startMarker(m); };
   const playAllMarkers = () => { if (markers.length === 0) return; queueRef.current = markers.slice(1); startMarker(markers[0]); };
   const stopPlayback = () => { queueRef.current = []; activeRef.current = null; setActiveId(null); targetEndTimeRef.current = null; audioRef.current?.pause(); };
-  
+
   const onTimeUpdate = () => {
     const a = audioRef.current; if (!a) return; setCurrentTime(a.currentTime);
     if (targetEndTimeRef.current !== null && a.currentTime >= targetEndTimeRef.current) { a.pause(); targetEndTimeRef.current = null; setIsPlaying(false); return; }
@@ -597,6 +841,9 @@ function HomeInner() {
 
   const playSegment = (segment: Segment) => { const a = audioRef.current; if (!a) return; targetEndTimeRef.current = segment.end; a.currentTime = segment.start; setCurrentTime(segment.start); a.play().catch(() => {}); };
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // TRANSCRIPCIÓN
+  // ═════════════════════════════════════════════════════════════════════════
   const waitWithStatus = async (seconds: number, label: string) => { for (let s = Math.ceil(seconds); s > 0; s--) { setProcessStatus(`${label} ${s}s...`); await sleep(1000); } };
   const transcribeChunk = async (idx: number): Promise<ChunkResult> => {
     const audio = samplesRef.current!; const [a, b] = planRef.current[idx];
@@ -625,59 +872,99 @@ function HomeInner() {
     setProgress({ done, total: plan.length }); setProcessStatus(`Transcribiendo parte ${done + 1} de ${plan.length}`);
     const worker = async () => { while (!failure) { const idx = pending[next++]; if (idx === undefined) return; try { results[idx] = await transcribeChunk(idx); done++; setProgress({ done, total: plan.length }); setProcessStatus(`Transcribiendo parte ${Math.min(done + 1, plan.length)} de ${plan.length}`); } catch (err) { failure = err instanceof Error ? err.message : "Fallo al transcribir"; } } };
     await Promise.all([worker(), worker()]);
-    if (failure || results.some((r) => !r)) { setTranscribeError(`${failure || "Faltaron partes."} Llevas ${done} de ${plan.length}. Pulsa "Continuar".`); }
+    if (failure || results.some((r) => !r)) {
+      setTranscribeError(`${failure || "Faltaron partes."} Llevas ${done} de ${plan.length}. Pulsa "Continuar".`);
+      // FIX #6: error total → también en modal
+      if (done === 0) showError("No se pudo transcribir", new Error(failure || "El servicio no respondió."));
+    }
     else {
       const all = results as ChunkResult[]; const fullText = all.map((r) => r.text.trim()).filter(Boolean).join(" ") || "No se detectó voz.";
       const allSegs = all.flatMap((r) => r.segments); setTranscription(fullText); setSegments(allSegs); transcriptRef.current = { text: fullText, segments: allSegs };
       if (saveStatus === "saved") {
         const hist = [...sessionHistory, sysEvent("Transcripción completada", "El audio ha sido transcrito.")]; setSessionHistory(hist);
         try { await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, hist, markers); setSaveStatus("saved"); refreshSessions(); setToast({ message: "✅ Transcripción guardada", type: 'success' }); }
-        catch (e) { setSaveStatus("error"); setSaveError(e instanceof Error ? e.message : "No se pudo actualizar."); }
+        catch (e) { setSaveStatus("error"); setSaveError(e instanceof Error ? e.message : "No se pudo actualizar."); showError("No se pudo guardar la transcripción", e); }
       } else { setToast({ message: "✅ Transcripción completada", type: 'success' }); }
     }
     setProcessStatus(""); setIsProcessing(false);
   };
 
-  // CORRECCIÓN: Lógica de Temas sin regeneración automática
-  const findMarkers = async (auto: boolean) => {
-    if (segments.length === 0) return; if (!auto && !customPrompt.trim()) return;
+  // ═════════════════════════════════════════════════════════════════════════
+  // TEMAS (automáticos) Y MARCAS (búsqueda) — ahora con tipo separado
+  // ═════════════════════════════════════════════════════════════════════════
+  const findMarkers = async (query: string, kind: "topics" | "marks") => {
+    if (segments.length === 0) return;
+    if (kind === "marks" && !query.trim()) return;
     const req = ++markersReqRef.current; stopPlayback(); setMarkersLoading(true); setMarkersError(""); setMarkers([]);
-    const questionUsed = auto ? "Detección automática de temas" : customPrompt.trim();
+    setMarksSavedId(null);
+    const titleUsed = kind === "topics" ? "Detección automática de temas" : query.trim();
     try {
-      const response = await fetch("/api/markers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: auto ? "" : customPrompt.trim(), segments, duration: audioDuration }) });
+      const response = await fetch("/api/markers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: kind === "topics" ? "" : query.trim(), segments, duration: audioDuration }) });
       const data = await response.json(); if (req !== markersReqRef.current) return;
       if (!response.ok) throw new Error(data.error || "Error al generar marcas");
-      const newMarkers = data.markers || []; setMarkers(newMarkers);
-      if (newMarkers.length === 0) { setMarkersError("No encontré momentos que respondan a eso."); }
-      else {
-        const markersData = { question: questionUsed, markers: newMarkers };
-        const histItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "markers", title: questionUsed, content: JSON.stringify(markersData) };
-        const hist = [...sessionHistory, histItem]; setSessionHistory(hist);
+      const newMarkers: Marker[] = data.markers || []; setMarkers(newMarkers);
+      if (kind === "topics") lastTopicsRef.current = newMarkers;
+      if (newMarkers.length === 0) {
+        setMarkersError(kind === "topics" ? "No detecté temas en esta sesión." : "No encontré momentos que respondan a eso.");
+      } else if (kind === "topics") {
+        // TEMAS: autoguardado sin preguntar (historial + nube si la sesión está guardada)
+        const histItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "markers", title: titleUsed, content: JSON.stringify({ question: "", markers: newMarkers }) };
+        const hist = sessionHistory.some(h => h.type === histItem.type && h.title === histItem.title)
+          ? sessionHistory.map(h => (h.type === histItem.type && h.title === histItem.title) ? histItem : h)
+          : [...sessionHistory, histItem];
+        setSessionHistory(hist); setHistoryFilter("markers");
         if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
           try {
             await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, hist, newMarkers);
-            setSaveStatus("saved"); refreshSessions(); setToast({ message: `✅ ${newMarkers.length} tema(s) guardado(s) automáticamente`, type: 'success' });
-          } catch (e) { setSaveWarning("No se pudieron guardar los temas en la nube."); console.error(e); }
-        } else {
-          setToast({ message: `⚠️ ${newMarkers.length} tema(s) generados. Debes hacer clic en "Guardar y Nombrar Sesión" para persistirlos.`, type: 'warning' });
+            setSaveStatus("saved"); refreshSessions();
+          } catch (e) { showError("No se pudieron guardar los temas", e); }
         }
+        setToast({ message: `✅ ${newMarkers.length} tema(s) guardados en el historial de la sesión`, type: "success" });
+      } else {
+        // MARCAS: solo resultados en pantalla; guardar es decisión del usuario
+        lastMarksQueryRef.current = titleUsed;
+        setToast({ message: `🔍 ${newMarkers.length} momento(s) encontrado(s)`, type: "info" });
       }
-    } catch (err) { if (req !== markersReqRef.current) return; setMarkersError(err instanceof Error ? err.message : "Fallo de conexión."); }
-    finally { if (req === markersReqRef.current) setMarkersLoading(false); }
+    } catch (err) {
+      if (req !== markersReqRef.current) return;
+      const msg = err instanceof Error ? err.message : "Fallo de conexión.";
+      setMarkersError(msg);
+      setToast({ message: `❌ ${msg}`, type: "error" });
+    } finally { if (req === markersReqRef.current) setMarkersLoading(false); }
   };
 
-  const restoreMarkersFromHistory = (content: string) => {
+  const persistMarkers = async () => {
+    if (markers.length === 0 || mode !== "markers" || savingMarks) return;
+    const query = lastMarksQueryRef.current || "Búsqueda sin título";
+    const content = JSON.stringify({ question: query, markers });
+    const existing = sessionHistory.find(h => h.type === "marks" && h.title === query);
+    const newItem: SessionHistoryItem = existing
+      ? { ...existing, timestamp: new Date().toISOString(), content }
+      : { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "marks", title: query, content };
+    const prev = sessionHistory;
+    const hist = existing ? sessionHistory.map(h => h.id === existing.id ? newItem : h) : [...sessionHistory, newItem];
+    setSessionHistory(hist); setSavingMarks(true);
     try {
-      const data = JSON.parse(content);
-      if (data.markers && Array.isArray(data.markers)) {
-        setMarkers(data.markers); setToast({ message: `🔄 ${data.markers.length} tema(s) restaurado(s)`, type: 'success' });
-        if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
-          saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, sessionHistory, data.markers).then(() => refreshSessions()).catch(console.error);
-        }
+      if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
+        await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, hist, markers);
+        refreshSessions();
+        setToast({ message: existing ? "✅ Marca actualizada" : "✅ Marca guardada en el historial", type: "success" });
+      } else {
+        setToast({ message: "📝 Marca guardada en el historial de la sesión", type: "info" });
       }
-    } catch (e) { console.error("No se pudieron restaurar los marcadores:", e); }
+      setMarksSavedId(newItem.id);
+    } catch (e) { setSessionHistory(prev); showError("No se pudo guardar la marca", e); }
+    finally { setSavingMarks(false); }
   };
 
+  // FIX #7: guardado explícito de temas/marcas (botón visible en la lista)
+  
+
+  
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // CITAS
+  // ═════════════════════════════════════════════════════════════════════════
   const getPdfFragment = (docIndex: number, fragNum: number, currentAttachments: Attachment[]): { text: string; page: number; docName: string } | null => {
     const pdfs = currentAttachments.filter(a => a.type === 'pdf'); const pdf = pdfs[docIndex];
     if (!pdf || !pdf.text) return null;
@@ -726,18 +1013,32 @@ function HomeInner() {
     return chunks;
   };
 
-  // CORRECCIÓN: Manejador unificado para abrir modales de citas
+  // Manejador unificado de citas
   const handleCitationClick = (chunk: ParsedChunk) => {
     if (chunk.type !== 'citation') return;
+    // FIX #3: citas AUDIO = segmentos de la grabación principal → reproducir aquí, NO abrir modal
+    if (chunk.kind === 'audio') {
+      const seg = chunk.value as Segment;
+      const a = audioRef.current;
+      if (!a) return;
+      targetEndTimeRef.current = seg.end;
+      a.currentTime = seg.start;
+      setCurrentTime(seg.start);
+      a.play().catch(() => {});
+      return;
+    }
     if (chunk.kind === 'pdf' && chunk.fragment) {
-      // Recopilar todas las citas de PDF de la respuesta actual para el índice
       const allPdfCitations = parsedCitations.filter(c => c.type === 'citation' && c.kind === 'pdf' && c.fragment) as ParsedChunk[];
+      setPdfView("fragment");
       setPdfCitationModalData({ fragment: chunk.fragment, allCitations: allPdfCitations });
     } else {
       setAttachmentModalData(chunk.value as Attachment);
     }
   };
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // IA / QUIZ / TTS / GUARDADOS RÁPIDOS
+  // ═════════════════════════════════════════════════════════════════════════
   const analyzeWithAI = async () => {
     if (!transcription && attachments.filter(a => a.type === "pdf").length === 0) return; if (!customPrompt.trim()) return;
     setIsProcessing(true); setProcessStatus("Pensando..."); setParsedCitations([]);
@@ -753,14 +1054,17 @@ function HomeInner() {
         fullResponse += decoder.decode(value, { stream: true });
         setParsedCitations(parseAndValidateCitations(fullResponse, segments, attachments));
       }
-    } catch (err) { console.error(err); setParsedCitations([{ type: "text", content: `❌ ${err instanceof Error ? err.message : "Fallo de conexión."}` }]); }
-    finally { setProcessStatus(""); setIsProcessing(false); }
+    } catch (err) {
+      console.error(err);
+      setParsedCitations([{ type: "text", content: `❌ ${err instanceof Error ? err.message : "Fallo de conexión."}` }]);
+      showError("No pude analizar", err); // FIX #6
+    } finally { setProcessStatus(""); setIsProcessing(false); }
   };
 
   const generateQuiz = async () => {
     if (quizLoading || (!transcription && attachments.filter(a => a.type === "pdf").length === 0)) return;
     const req = ++quizReqRef.current; setQuizLoading(true); setQuizError(""); setQuiz([]); setAnswers([]); setQIndex(0); stopPlayback();
-    setIsQuizFromHistory(false); // Resetear flag al generar nuevo
+    setIsQuizFromHistory(false);
     const hasSeg = segments.length > 0;
     try {
       const pdfTexts = attachments.filter(a => a.type === "pdf").map(a => ({ name: a.name, text: a.text || "" }));
@@ -768,38 +1072,81 @@ function HomeInner() {
       const data = await res.json().catch(() => ({})); if (req !== quizReqRef.current) return;
       if (!res.ok) throw new Error(data.error || "Error al generar el quiz");
       const qs: QuizQ[] = data.questions || []; setQuiz(qs); setAnswers(new Array(qs.length).fill(null)); setQIndex(0);
-    } catch (err) { if (req !== quizReqRef.current) return; setQuizError(err instanceof Error ? err.message : "Fallo de conexión."); }
-    finally { if (req === quizReqRef.current) setQuizLoading(false); }
+    } catch (err) {
+      if (req !== quizReqRef.current) return;
+      setQuizError(err instanceof Error ? err.message : "Fallo de conexión.");
+      showError("No pude generar el quiz", err); // FIX #6
+    } finally { if (req === quizReqRef.current) setQuizLoading(false); }
   };
 
   const pickAnswer = (i: number) => { if (answers[qIndex] !== null && answers[qIndex] !== undefined) return; setAnswers((prev) => { const c = [...prev]; c[qIndex] = i; return c; }); };
   const nextQuestion = () => { stopPlayback(); setQIndex((i) => i + 1); };
   const exitQuiz = () => { quizReqRef.current++; stopPlayback(); setQuiz([]); setAnswers([]); setQIndex(0); setQuizError(""); setQuizLoading(false); setIsQuizFromHistory(false); };
   const retryQuiz = () => { stopPlayback(); setAnswers(new Array(quiz.length).fill(null)); setQIndex(0); setIsQuizFromHistory(false); };
-  const playSource = (at: number) => { startMarker({ id: -1, start: Math.max(0, at - 3), end: at + 30, title: "", summary: "" }); };
+  const playSource = (at: number) => { startMarker({ id: -1, start: Math.max(0, at - 3), end: Math.min(audioDuration || at + 30, at + 30), title: "", summary: "" }); };
 
   const saveQuizToHistory = async () => {
+    if (quiz.length === 0) return;
+    if (isQuizSaved(quiz)) {
+      setToast({ message: "✅ Este quiz ya está guardado en el historial", type: "info" });
+      return;
+    }
     const title = await modal.prompt({ title: "Guardar Quiz", label: "Título del quiz", defaultValue: "Quiz de la sesión", placeholder: "Ej: Quiz de cadencias" });
     if (!title) return;
-    const quizData = { questions: quiz, userAnswers: answers, completedAt: new Date().toISOString() };
-    const newItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "quiz", title, content: JSON.stringify(quizData) };
+    const quizData = { quizId: quizFingerprint(quiz), questions: quiz, userAnswers: answers, completedAt: new Date().toISOString() };
+    const newItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type: "quiz", title: title.trim(), content: JSON.stringify(quizData) };
     const updatedHistory = [...sessionHistory, newItem]; setSessionHistory(updatedHistory);
     if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
       try { await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, updatedHistory, markers); refreshSessions(); setToast({ message: "✅ Quiz guardado", type: 'success' }); }
-      catch { setSaveWarning("No se pudo guardar el quiz."); }
+      catch (e) { showError("No se pudo guardar el quiz", e); }
     } else { setToast({ message: "📝 Quiz guardado localmente", type: 'info' }); }
+  };
+  
+  const deleteHistoryItem = async (id: string) => {
+    const ok = await modal.confirm({ title: "¿Borrar del historial?", message: "Se eliminará este elemento del historial de la sesión. No se puede deshacer.", confirmText: "Sí, borrar", variant: "danger" });
+    if (!ok) return;
+    const prev = sessionHistory;
+    const hist = prev.filter((h) => h.id !== id);
+    setSessionHistory(hist);
+    const removed = prev.find((h) => h.id === id);
+    if (removed?.type === "quiz" && isQuizFromHistory) {
+      try { const d = JSON.parse(removed.content); if (Array.isArray(d.questions) && quizFingerprint(d.questions) === quizFingerprint(quiz)) setIsQuizFromHistory(false); } catch {}
+    }
+    if (removed?.type === "marks" && marksSavedId === id) setMarksSavedId(null);
+    if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
+      try {
+        await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, hist, markers);
+        refreshSessions();
+        setToast({ message: "🗑️ Elemento eliminado", type: "success" });
+      } catch (e) { setSessionHistory(prev); showError("No se pudo actualizar la sesión", e); }
+    } else {
+      setToast({ message: "🗑️ Elemento eliminado del historial", type: "info" });
+    }
   };
 
   const loadQuizFromHistory = async (content: string) => {
-    if (quiz.length > 0) { const ok = await modal.confirm({ title: "¿Reemplazar quiz actual?", message: "Ya tienes un quiz en curso.", confirmText: "Sí, reemplazar" }); if (!ok) return; }
+    if (quiz.length > 0) {
+      const ok = await modal.confirm({
+        title: "¿Reemplazar quiz actual?",
+        message: "Ya tienes un quiz en curso.",
+        confirmText: "Sí, reemplazar"
+      });
+      if (!ok) return;
+    }
     try {
       const quizData = JSON.parse(content);
-      if (quizData.questions && Array.isArray(quizData.questions)) { 
-        setQuiz(quizData.questions); setAnswers(new Array(quizData.questions.length).fill(null)); setQIndex(0); setMode("quiz"); 
-        setIsQuizFromHistory(true); // CORRECCIÓN: Marcar como cargado del historial
-        setToast({ message: "🔄 Quiz cargado", type: 'info' }); 
+      if (quizData.questions && Array.isArray(quizData.questions)) {
+        setQuiz(quizData.questions);
+        setAnswers(new Array(quizData.questions.length).fill(null));
+        setQIndex(0);
+        setMode("quiz");
+        setIsQuizFromHistory(true);
+        setOpenPanel("tools"); // ← NUEVO: abre el panel donde vive el quiz
+        setToast({ message: "🔄 Quiz cargado", type: 'info' });
       }
-    } catch { await modal.alert({ title: "Error", message: "No se pudo cargar el quiz.", variant: "danger" }); }
+    } catch {
+      await modal.alert({ title: "Error", message: "No se pudo cargar el quiz.", variant: "danger" });
+    }
   };
 
   const toggleSpeech = (text: string) => {
@@ -808,6 +1155,34 @@ function HomeInner() {
     else { const utterance = new SpeechSynthesisUtterance(text); utterance.lang = "es-CO"; utterance.rate = 1.0; utterance.onend = () => setIsSpeaking(false); utterance.onerror = () => setIsSpeaking(false); window.speechSynthesis.speak(utterance); setIsSpeaking(true); }
   };
 
+  // FIX #4: guardado rápido de 1 clic con anti-duplicado y bloqueo mientras guarda
+  const saveQuickItem = async (type: "note" | "task") => {
+    if (quickSaving) return;
+    const title = customPrompt.trim() || "Respuesta guardada";
+    const content = parsedCitations.map(c => c.type === 'text' ? c.content : `[${c.kind.toUpperCase()}:${c.id}]`).join('');
+    if (sessionHistory.some(h => h.type === type && h.title === title && h.content === content)) {
+      setToast({ message: "⚠️ Este elemento ya está guardado en el historial", type: 'info' });
+      return;
+    }
+    setQuickSaving(true);
+    const newItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type, title, content };
+    const updatedHistory = [...sessionHistory, newItem]; setSessionHistory(updatedHistory);
+    try {
+      if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
+        await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, updatedHistory, markers);
+        refreshSessions();
+        setToast({ message: `✅ Guardado como ${type === "task" ? "Tarea" : "Nota"}`, type: 'success' });
+      } else {
+        setToast({ message: `📝 Guardado localmente como ${type === "task" ? "Tarea" : "Nota"}`, type: 'info' });
+      }
+    } catch (e) {
+      showError("No se pudo guardar", e);
+    } finally { setQuickSaving(false); }
+  };
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // DICTADO
+  // ═════════════════════════════════════════════════════════════════════════
   const startRecordDictation = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); const rec = new MediaRecorder(stream); const parts: Blob[] = []; dictRecRef.current = rec;
@@ -819,7 +1194,7 @@ function HomeInner() {
         try {
           const fd = new FormData(); fd.append("file", blob, "pregunta.webm"); const res = await fetch("/api/transcribe", { method: "POST", body: fd }); const data = await res.json();
           if (!res.ok) throw new Error(data.error || "Error al transcribir"); const text = String(data.text || "").trim(); if (text) setCustomPrompt((p) => (p.trim() ? p.trim() + " " : "") + text);
-        } catch (err) { await modal.alert({ title: "Error", message: err instanceof Error ? err.message : "No se pudo transcribir.", variant: "danger" }); }
+        } catch (err) { showError("No se pudo transcribir", err); }
         finally { setDictState("idle"); }
       };
       rec.start(); setDictState("rec"); dictTimeoutRef.current = setTimeout(() => { if (rec.state !== "inactive") rec.stop(); }, 60000);
@@ -844,22 +1219,37 @@ function HomeInner() {
     if (SR && !dictFallbackRef.current) startLiveDictation(SR); else startRecordDictation();
   };
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // MODO / SUBMIT / FILTROS
+  // ═════════════════════════════════════════════════════════════════════════
   const hasSegments = segments.length > 0;
   const hasMaterial = !!transcription || attachments.filter(a => a.type === "pdf").length > 0;
-  
-  // CORRECCIÓN: No regenerar temas automáticamente si ya existen
+
+  useEffect(() => {
+    if (sessionHistory.length > 0 && openPanel === null) setOpenPanel("history");
+    else if (hasMaterial && openPanel === null) setOpenPanel("tools");
+  }, [sessionHistory.length, hasMaterial]);
+
+  // FIX #2: cambiar de pestaña NO destruye los temas; al volver a "Temas" se restauran
   const selectMode = (m: Mode) => {
-    if (m === mode) return; 
-    markersReqRef.current++; stopPlayback(); setMarkers([]); setMarkersError(""); setMarkersLoading(false);
-    setCustomPrompt(""); setParsedCitations([]); if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel();
-    setIsSpeaking(false); setMode(m); 
-    if (m === "topics" && markers.length === 0) findMarkers(true); // Solo analizar si no hay marcadores previos
+    if (m === mode) return;
+    markersReqRef.current++; stopPlayback(); setMarkersError(""); setMarkersLoading(false);
+    setCustomPrompt(""); setParsedCitations([]);
+    if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel();
+    setIsSpeaking(false); setMode(m); setMarksSavedId(null);
+    // MARCAR: parte inferior vacía — solo resultados de una búsqueda explícita
+    if (m === "markers") setMarkers([]);
+    // TEMAS: restaura los temas ya detectados (no los resultados de una búsqueda)
+    if (m === "topics") {
+      if (lastTopicsRef.current.length > 0) setMarkers(lastTopicsRef.current);
+      else findMarkers("", "topics");
+    }
   };
 
   const canSubmit = !isProcessing && !markersLoading && (mode === "topics" ? false : mode === "quiz" ? hasMaterial && !quizLoading : mode === "markers" ? hasSegments && customPrompt.trim().length > 0 : customPrompt.trim().length > 0);
   const submit = () => {
     if (!canSubmit) return; if (dictState === "live") { liveStoppedByUserRef.current = true; recognitionRef.current?.stop(); }
-    if (mode === "answer") analyzeWithAI(); else if (mode === "markers") findMarkers(false); else if (mode === "quiz") generateQuiz();
+    if (mode === "answer") analyzeWithAI(); else if (mode === "markers") findMarkers(customPrompt, "marks"); else if (mode === "quiz") generateQuiz();
   };
   const copyToClipboard = (text: string, key: string) => { navigator.clipboard.writeText(text); setCopied(key); setTimeout(() => setCopied(""), 1500); };
 
@@ -893,6 +1283,7 @@ function HomeInner() {
   const quizFinished = quiz.length > 0 && qIndex >= quiz.length;
   const currentQ = quiz[qIndex]; const picked = answers[qIndex] ?? null;
   const score = quiz.reduce((s, q, i) => s + (answers[i] === q.correct ? 1 : 0), 0);
+  const quizAlreadySaved = isQuizSaved(quiz);
   const showQuizConfig = mode === "quiz" && quiz.length === 0 && !quizLoading;
   const showInput = mode === "answer" || mode === "markers" || showQuizConfig;
 
@@ -904,24 +1295,6 @@ function HomeInner() {
     return "border-zinc-200 opacity-50 dark:border-zinc-800";
   };
 
-  // CORRECCIÓN: Guardado rápido de 1 clic para Notas y Tareas
-  const saveQuickItem = async (type: "note" | "task") => {
-    const title = customPrompt.trim() || "Respuesta guardada";
-    const content = parsedCitations.map(c => c.type === 'text' ? c.content : `[${c.kind.toUpperCase()}:${c.id}]`).join('');
-    const newItem: SessionHistoryItem = { id: Math.random().toString(36).slice(2, 9), timestamp: new Date().toISOString(), type, title, content };
-    const updatedHistory = [...sessionHistory, newItem]; setSessionHistory(updatedHistory);
-    
-    if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
-      try { 
-        await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, updatedHistory, markers); 
-        refreshSessions(); 
-        setToast({ message: `✅ Guardado como ${type === "task" ? "Tarea" : "Nota"}`, type: 'success' }); 
-      } catch { setSaveWarning("No se pudo guardar."); }
-    } else { 
-      setToast({ message: `📝 Guardado localmente como ${type === "task" ? "Tarea" : "Nota"}`, type: 'info' }); 
-    }
-  };
-
   const hasActiveSession = (audioUrl || saveStatus === "saved") && !isRecording;
   const filteredHistory = sessionHistory.filter(item => {
     if (historyFilter === "all") return true;
@@ -930,533 +1303,651 @@ function HomeInner() {
     if (historyFilter === "note") return item.type === "note";
     if (historyFilter === "quiz") return item.type === "quiz";
     if (historyFilter === "markers") return item.type === "markers";
+    if (historyFilter === "marks") return item.type === "marks";
     if (historyFilter === "system") return item.type === "system_update";
     return true;
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // RENDER
-  // ═══════════════════════════════════════════════════════════════════════════
-  return (
-    <div className="min-h-dvh bg-white font-sans text-zinc-900 antialiased transition-colors duration-300 dark:bg-black dark:text-zinc-100">
-      {toast && (
-        <div className={`fixed bottom-6 right-6 z-[100] rounded-xl px-5 py-3 shadow-2xl transition-all duration-300 ${toast.type === 'success' ? 'bg-emerald-600 text-white' : toast.type === 'error' ? 'bg-red-600 text-white' : 'bg-violet-600 text-white'}`}>
-          <p className="text-sm font-medium">{toast.message}</p>
-        </div>
-      )}
+  const historyTypeLabel = (t: SessionHistoryItem["type"]) =>
+    t === "task" ? "📌 Tarea" : t === "quiz" ? "🎯 Quiz" : t === "markers" ? "🏷️ Temas"
+    : t === "marks" ? "🔖 Marcas" : t === "system_update" ? "🔄 Sistema"
+    : t === "note" ? "📝 Nota" : "💬 Pregunta/Respuesta";
 
-      {/* MODAL DE CITAS DE PDF CON ÍNDICE */}
-      {pdfCitationModalData && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setPdfCitationModalData(null)}>
-          <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 flex flex-col md:flex-row gap-6" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-            <div className="flex-1 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">Fragmento citado</h3>
-                <button onClick={() => setPdfCitationModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
-              </div>
+  const historyTypeColor = (t: SessionHistoryItem["type"]) =>
+    t === "task" ? "text-amber-600 dark:text-amber-400"
+    : t === "quiz" ? "text-amber-600 dark:text-amber-400"
+    : t === "markers" ? "text-blue-600 dark:text-blue-400"
+    : t === "marks" ? "text-sky-600 dark:text-sky-400"
+    : t === "system_update" ? "text-zinc-500 dark:text-zinc-400"
+    : "text-violet-600 dark:text-violet-400";
+
+  const historyCardBg = (t: SessionHistoryItem["type"]) =>
+    t === 'system_update' ? 'bg-zinc-100 dark:bg-zinc-800/50'
+    : t === 'quiz' ? 'bg-amber-50 dark:bg-amber-950/30'
+    : t === 'markers' ? 'bg-blue-50 dark:bg-blue-950/30'
+    : t === 'marks' ? 'bg-sky-50 dark:bg-sky-950/30'
+    : 'bg-white dark:bg-zinc-900';
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // RENDER
+  // ═════════════════════════════════════════════════════════════════════════
+  return (
+  <div className="min-h-dvh bg-white font-sans text-zinc-900 antialiased transition-colors duration-300 dark:bg-black dark:text-zinc-100">
+    {toast && (
+      <div className={`fixed bottom-6 right-6 z-[100] rounded-xl px-5 py-3 shadow-2xl transition-all duration-300 ${toast.type === 'success' ? 'bg-emerald-600 text-white' : toast.type === 'error' ? 'bg-red-600 text-white' : toast.type === 'warning' ? 'bg-amber-600 text-white' : 'bg-violet-600 text-white'}`}>
+        <p className="text-sm font-medium">{toast.message}</p>
+      </div>
+    )}
+    {/* MODAL DE CITAS DE PDF CON ÍNDICE + VISOR INLINE (FIX #5) */}
+    {pdfCitationModalData && (
+      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setPdfCitationModalData(null)}>
+        <div className="w-full max-w-4xl rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 flex flex-col md:flex-row gap-6 max-h-[90vh]" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+          <div className="flex-1 space-y-4 min-w-0 flex flex-col">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">Referencia del documento</h3>
+              <button onClick={() => setPdfCitationModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={() => setPdfView("fragment")} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${pdfView === "fragment" ? "bg-violet-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"}`}>📝 Cita</button>
+              <button onClick={() => setPdfView("document")} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${pdfView === "document" ? "bg-violet-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"}`}>📖 Documento completo</button>
+            </div>
+            {pdfView === "fragment" ? (
               <div className="rounded-xl border-l-4 border-violet-500 bg-violet-50 p-5 dark:bg-violet-950/30 dark:border-violet-600">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm font-bold text-violet-700 dark:text-violet-300">📄 {pdfCitationModalData.fragment.docName} · Página {pdfCitationModalData.fragment.page}</span>
                 </div>
                 <p className="text-base leading-relaxed text-zinc-800 dark:text-zinc-200 italic">"{pdfCitationModalData.fragment.text}"</p>
               </div>
-              <a 
-                href={`${attachments.find(a => a.name === pdfCitationModalData.fragment.docName)?.url || attachments.find(a => a.name === pdfCitationModalData.fragment.docName)?.localUrl}#page=${pdfCitationModalData.fragment.page}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-sm text-violet-600 hover:underline dark:text-violet-400 font-medium"
-              >
-                → Abrir PDF completo en la página {pdfCitationModalData.fragment.page}
-              </a>
-            </div>
-            
-            {/* Índice lateral de citas */}
-            {pdfCitationModalData.allCitations.map((cite, idx) => {
-              if (cite.type !== 'citation' || !cite.fragment) return null;
-
-              const fragment = cite.fragment; // TypeScript ahora sabe que no es undefined
-
-              return (
-                <li key={idx}>
-                  <button 
-                    onClick={() => {
-                      setPdfCitationModalData(prev => {
-                        if (!prev) return null;
-                        return { ...prev, fragment: fragment };
-                      });
-                    }}
-                    className={`w-full text-left text-xs p-2 rounded-lg transition ${
-                      fragment.page === pdfCitationModalData.fragment.page 
-                        ? 'bg-violet-100 text-violet-700 dark:bg-violet-900 dark:text-violet-300' 
-                        : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-                    }`}
-                  >
-                    <span className="font-semibold">Pág. {fragment.page}</span>
-                    <span className="block truncate mt-1 opacity-80">{fragment.text.slice(0, 40)}...</span>
-                  </button>
-                </li>
+            ) : (() => {
+              const att = attachments.find(a => a.type === 'pdf' && a.name === pdfCitationModalData.fragment.docName);
+              const src = att?.localUrl || att?.url;
+              return src ? (
+                <iframe src={`${src}#page=${pdfCitationModalData.fragment.page}`} className="h-[55vh] w-full flex-1 rounded-lg border border-zinc-200 bg-white dark:border-zinc-700" title={att!.name} />
+              ) : (
+                <div className="max-h-[55vh] flex-1 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-4 text-sm whitespace-pre-wrap dark:border-zinc-700 dark:bg-zinc-950">
+                  <p className="whitespace-pre-wrap leading-relaxed text-zinc-700 dark:text-zinc-300">{att?.text || "Texto no disponible"}</p>
+                </div>
               );
-            })}
+            })()}
+          </div>
+          <div className="md:w-64 shrink-0">
+            <h4 className="text-sm font-semibold text-zinc-700 dark:text-zinc-300 mb-2">Citas de la respuesta</h4>
+            <ul className="space-y-1.5 max-h-[70vh] overflow-y-auto pr-1">
+              {pdfCitationModalData.allCitations.map((cite, idx) => {
+                if (cite.type !== 'citation' || !cite.fragment) return null;
+                const fragment = cite.fragment;
+                return (
+                  <li key={idx}>
+                    <button
+                      onClick={() => {
+                        setPdfView("fragment");
+                        setPdfCitationModalData(prev => prev ? { ...prev, fragment } : null);
+                      }}
+                      className={`w-full text-left text-xs p-2 rounded-lg transition ${
+                        fragment.page === pdfCitationModalData.fragment.page && fragment.docName === pdfCitationModalData.fragment.docName
+                          ? 'bg-violet-100 text-violet-700 dark:bg-violet-900 dark:text-violet-300'
+                          : 'hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
+                      }`}
+                    >
+                      <span className="font-semibold">{fragment.docName} · Pág. {fragment.page}</span>
+                      <span className="block truncate mt-1 opacity-80">{fragment.text.slice(0, 40)}...</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         </div>
-      )}
-
-      {/* MODAL DE ARCHIVOS DE APOYO */}
-      {attachmentModalData && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setAttachmentModalData(null)}>
-          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{attachmentModalData.name}</h3>
-              <button onClick={() => setAttachmentModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
-            </div>
-            <AttachmentPreview attachment={attachmentModalData} autoPlay={true} />
+      </div>
+    )}
+    {/* MODAL DE ARCHIVOS DE APOYO */}
+    {attachmentModalData && (
+      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setAttachmentModalData(null)}>
+        <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{attachmentModalData.name}</h3>
+            <button onClick={() => setAttachmentModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
           </div>
+          <AttachmentPreview attachment={attachmentModalData} autoPlay={true} />
         </div>
-      )}
-
-      <main className="mx-auto w-full max-w-7xl px-4 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6 sm:pt-8 lg:px-8">
-        <header className="mb-6 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
-            {audioUrl && (
-              <button onClick={handleNewSession} className={`inline-flex h-9 items-center gap-2 rounded-full border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Nueva sesión">
-                <RefreshIcon size={14} /> Nueva Sesión
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            {isRecording && (<span className="flex items-center gap-2 text-sm font-medium text-red-600 dark:text-red-400"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" /><span className="hidden sm:inline">Grabando</span></span>)}
-            <button onClick={() => setIsDarkMode((d) => !d)} className={`flex h-10 w-10 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Cambiar tema">
-              {isDarkMode ? <SunIcon /> : <MoonIcon />}
+      </div>
+    )}
+    <main className="mx-auto w-full max-w-7xl px-4 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6 sm:pt-8 lg:px-8">
+      <header className="mb-6 flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
+          {audioUrl && (
+            <button onClick={handleNewSession} className={`inline-flex h-9 items-center gap-2 rounded-full border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Nueva sesión">
+              <RefreshIcon size={14} /> Nueva Sesión
             </button>
-          </div>
-        </header>
-
-        {notices.length > 0 && (
-          <div className="mb-6 space-y-2" role="status" aria-live="polite">
-            {notices.map((n, i) => (<p key={i} className={`flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[13px] leading-snug ${noticeStyle[n.level].box}`}><span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${noticeStyle[n.level].dot}`} /><span>{n.text}</span></p>))}
-          </div>
-        )}
-
-        <div className="lg:grid lg:grid-cols-12 lg:items-start lg:gap-8">
-          <div className="space-y-6 lg:col-span-5">
-            <section aria-label="Audio">
-              {isRecording && (
-                <div className="space-y-6 rounded-3xl bg-zinc-50 p-5 dark:bg-zinc-900/60 sm:p-6">
-                  <Waveform peaks={peaksRef.current} version={peaksVersion} duration={0} currentTime={0} markers={[]} activeId={null} live height={72} dark={isDarkMode} />
-                  <div className="flex flex-col items-center gap-4">
-                    <span className="font-mono text-4xl font-light tabular-nums tracking-tight">{fmt(recordingTime)}</span>
-                    <button onClick={stopRecording} className={`flex h-16 w-16 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:bg-zinc-700 active:scale-95 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300 ${focusRing}`} aria-label="Detener"><StopIcon /></button>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          {isRecording && (<span className="flex items-center gap-2 text-sm font-medium text-red-600 dark:text-red-400"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" /><span className="hidden sm:inline">Grabando</span></span>)}
+          <button onClick={() => setIsDarkMode((d) => !d)} className={`flex h-10 w-10 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Cambiar tema">
+            {isDarkMode ? <SunIcon /> : <MoonIcon />}
+          </button>
+        </div>
+      </header>
+      {notices.length > 0 && (
+        <div className="mb-6 space-y-2" role="status" aria-live="polite">
+          {notices.map((n, i) => (<p key={i} className={`flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[13px] leading-snug ${noticeStyle[n.level].box}`}><span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${noticeStyle[n.level].dot}`} /><span>{n.text}</span></p>))}
+        </div>
+      )}
+      <div className="lg:grid lg:grid-cols-12 lg:items-start lg:gap-8">
+        <div className="space-y-6 lg:col-span-5">
+          <section aria-label="Audio">
+            {isRecording && (
+              <div className="space-y-6 rounded-3xl bg-zinc-50 p-5 dark:bg-zinc-900/60 sm:p-6">
+                <Waveform peaks={peaksRef.current} version={peaksVersion} duration={0} currentTime={0} markers={[]} activeId={null} live height={72} dark={isDarkMode} />
+                <div className="flex flex-col items-center gap-4">
+                  <span className="font-mono text-4xl font-light tabular-nums tracking-tight">{fmt(recordingTime)}</span>
+                  <button onClick={stopRecording} className={`flex h-16 w-16 items-center justify-center rounded-full bg-zinc-900 text-white transition hover:bg-zinc-700 active:scale-95 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300 ${focusRing}`} aria-label="Detener"><StopIcon /></button>
+                </div>
+              </div>
+            )}
+            {!isRecording && !audioUrl && (
+              <div className="flex flex-col items-center gap-5 py-10 sm:py-14">
+                <div className="relative">
+                  <span className="absolute inset-0 animate-ping rounded-full bg-red-500/20 motion-reduce:hidden" style={{ animationDuration: "2.8s" }} />
+                  <button onClick={startRecording} className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-red-600 text-white shadow-xl shadow-red-600/25 transition hover:scale-105 hover:bg-red-700 active:scale-95 ${focusRing}`} aria-label="Grabar"><MicIcon size={34} /></button>
+                </div>
+                <div className="space-y-1 text-center">
+                  <p className="text-base font-medium">Grabar nueva sesión</p>
+                  <p className="text-sm text-zinc-500">Hasta 2 horas de audio</p>
+                </div>
+                <button onClick={() => audioInputRef.current?.click()} className={`inline-flex h-11 items-center gap-2 rounded-full border border-zinc-200 px-5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 ${focusRing}`}><UploadIcon /> Subir audio principal</button>
+                <input ref={audioInputRef} type="file" accept="audio/*" hidden onChange={handleAudioUpload} />
+              </div>
+            )}
+            {!isRecording && audioUrl && (
+              <div className="space-y-5">
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-4">{titleRef.current || draftName || "Sesión sin nombre"}</h2>
+                </div>
+                <div className="rounded-3xl bg-zinc-50 p-4 dark:bg-zinc-900/60 sm:p-5">
+                  <div className="flex items-center gap-3 sm:gap-4">
+                    <button onClick={togglePlay} className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 ${focusRing}`} aria-label={isPlaying ? "Pausar" : "Reproducir"}>{isPlaying ? <PauseIcon /> : <PlayIcon />}</button>
+                    <div className="min-w-0 flex-1"><Waveform peaks={peaksRef.current} version={peaksVersion} duration={audioDuration} currentTime={currentTime} markers={markers} activeId={activeId} onSeek={seekTo} dark={isDarkMode} /></div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="flex items-center gap-3">
+                      <span className="font-mono text-xs tabular-nums text-zinc-500">{fmt(currentTime)} / {fmt(audioDuration)}</span>
+                      {saveStatus === "saving" && <span className="text-xs text-zinc-500">{saveProgress || "Guardando…"}</span>}
+                      {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
+                      {saveStatus === "error" && (<button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>Reintentar</button>)}
+                    </span>
+                    {saveStatus !== "saved" && (<button onClick={resetRecording} className={linkBtn}>Empezar de nuevo</button>)}
                   </div>
                 </div>
-              )}
-              {!isRecording && !audioUrl && (
-                <div className="flex flex-col items-center gap-5 py-10 sm:py-14">
-                  <div className="relative">
-                    <span className="absolute inset-0 animate-ping rounded-full bg-red-500/20 motion-reduce:hidden" style={{ animationDuration: "2.8s" }} />
-                    <button onClick={startRecording} className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-red-600 text-white shadow-xl shadow-red-600/25 transition hover:scale-105 hover:bg-red-700 active:scale-95 ${focusRing}`} aria-label="Grabar"><MicIcon size={34} /></button>
+                <audio ref={audioRef} src={audioUrl} hidden onLoadedMetadata={onLoadedMetadata} onTimeUpdate={onTimeUpdate} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={() => setIsPlaying(false)} />
+                {preparing && (<div className="flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>Preparando audio...</span></div>)}
+                {prepareError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{prepareError}</p>}
+                {audioReady && saveStatus === "idle" && (<button onClick={handleInitiateSave} className={primaryBtn}>💾 Guardar y Nombrar Sesión</button>)}
+                {audioReady && !transcription && !isProcessing && (<button onClick={transcribeAudio} className={primaryBtn}>{progress.done > 0 ? "Continuar transcripción" : "Transcribir sesión"}</button>)}
+                {transcribeError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{transcribeError}</p>}
+              </div>
+            )}
+          </section>
+          {showSaveModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+              <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl dark:bg-zinc-900">
+                <h3 className="mb-4 text-xl font-semibold text-zinc-900 dark:text-zinc-100">Guardar Unidad de Conocimiento</h3>
+                <div className="space-y-4">
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">Nombre de la sesión *</label>
+                    <input type="text" value={draftName} onChange={(e) => setDraftName(e.target.value)} placeholder="Ej: Clase de Cálculo" className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100" autoFocus />
                   </div>
-                  <div className="space-y-1 text-center">
-                    <p className="text-base font-medium">Grabar nueva sesión</p>
-                    <p className="text-sm text-zinc-500">Hasta 2 horas de audio</p>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">Etiquetas (separadas por coma)</label>
+                    <input type="text" value={draftTags} onChange={(e) => setDraftTags(e.target.value)} placeholder="Ej: Matemáticas, Cálculo" className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100" />
                   </div>
-                  <button onClick={() => audioInputRef.current?.click()} className={`inline-flex h-11 items-center gap-2 rounded-full border border-zinc-200 px-5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 ${focusRing}`}><UploadIcon /> Subir audio principal</button>
-                  <input ref={audioInputRef} type="file" accept="audio/*" hidden onChange={handleAudioUpload} />
                 </div>
-              )}
-              {!isRecording && audioUrl && (
-                <div className="space-y-5">
-                  <div className="mb-2 flex items-center justify-between">
-                    <h2 className="text-lg font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-4">{titleRef.current || draftName || "Sesión sin nombre"}</h2>
-                  </div>
-                  <div className="rounded-3xl bg-zinc-50 p-4 dark:bg-zinc-900/60 sm:p-5">
-                    <div className="flex items-center gap-3 sm:gap-4">
-                      <button onClick={togglePlay} className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 ${focusRing}`} aria-label={isPlaying ? "Pausar" : "Reproducir"}>{isPlaying ? <PauseIcon /> : <PlayIcon />}</button>
-                      <div className="min-w-0 flex-1"><Waveform peaks={peaksRef.current} version={peaksVersion} duration={audioDuration} currentTime={currentTime} markers={markers} activeId={activeId} onSeek={seekTo} dark={isDarkMode} /></div>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <span className="flex items-center gap-3">
-                        <span className="font-mono text-xs tabular-nums text-zinc-500">{fmt(currentTime)} / {fmt(audioDuration)}</span>
-                        {saveStatus === "saving" && <span className="text-xs text-zinc-500">{saveProgress || "Guardando…"}</span>}
-                        {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
-                        {saveStatus === "error" && (<button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>Reintentar</button>)}
-                      </span>
-                      {saveStatus !== "saved" && (<button onClick={resetRecording} className={linkBtn}>Empezar de nuevo</button>)}
-                    </div>
-                  </div>
-                  <audio ref={audioRef} src={audioUrl} hidden onLoadedMetadata={onLoadedMetadata} onTimeUpdate={onTimeUpdate} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={() => setIsPlaying(false)} />
-                  {preparing && (<div className="flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>Preparando audio...</span></div>)}
-                  {prepareError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{prepareError}</p>}
-                  {audioReady && saveStatus === "idle" && (<button onClick={handleInitiateSave} className={primaryBtn}>💾 Guardar y Nombrar Sesión</button>)}
-                  {audioReady && !transcription && !isProcessing && (<button onClick={transcribeAudio} className={primaryBtn}>{progress.done > 0 ? "Continuar transcripción" : "Transcribir sesión"}</button>)}
-                  {transcribeError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{transcribeError}</p>}
+                <div className="mt-6 flex gap-3">
+                  <button onClick={() => { if (saveStatus !== "saving") setShowSaveModal(false); }} className="flex-1 rounded-full border border-zinc-300 px-4 py-3 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800" disabled={saveStatus === "saving"}>Cancelar</button>
+                  <button onClick={handleConfirmSave} disabled={!draftName.trim() || saveStatus === "saving"} className={`flex-1 rounded-full bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:opacity-50 ${focusRing}`}>{saveStatus === "saving" ? saveProgress : "Confirmar y Guardar"}</button>
+                </div>
+              </div>
+            </div>
+          )}
+          {!isRecording && !audioUrl && (sessions.length > 0 || sessionsLoading || !!sessionsError) && (
+            <section className="space-y-3" aria-label="Sesiones guardadas">
+              <h2 className="px-1 text-sm font-medium text-zinc-600 dark:text-zinc-400">Sesiones guardadas</h2>
+              {sessionsLoading && sessions.length === 0 && (<div className="flex items-center gap-2 px-1 text-sm text-zinc-500"><Spinner /><span>Cargando...</span></div>)}
+              {sessionsError && <p className="px-1 text-sm text-zinc-500">{sessionsError}</p>}
+              {sessions.length > 0 && (
+                <div className="max-h-80 overflow-y-auto overscroll-contain pr-1">
+                  <ul className="space-y-2">
+                    {sessions.map((s) => (
+                      <li key={s.id} className="flex items-center gap-1 rounded-2xl bg-zinc-50 p-1 dark:bg-zinc-900/60">
+                        <button onClick={() => openSession(s.id)} disabled={!!openingId} className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2.5 text-left transition hover:bg-zinc-100 disabled:opacity-60 dark:hover:bg-zinc-900 ${focusRing}`}>
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300">{openingId === s.id ? <Spinner /> : <PlayIcon size={16} />}</span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-medium">{s.title}</span>
+                            <span className="block text-xs text-zinc-500">{fmt(s.duration)} · {s.hasTranscript ? "transcrita" : "sin transcribir"}{s.hasMarkers ? " · temas" : ""}{s.attachmentCount ? ` · ${s.attachmentCount} adj.` : ""}</span>
+                            {s.tags && s.tags.length > 0 && (<span className="mt-1 flex flex-wrap gap-1">{s.tags.slice(0, 3).map((t, i) => (<span key={i} className="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-900 dark:text-violet-300">{t}</span>))}</span>)}
+                          </span>
+                        </button>
+                        <button onClick={() => deleteSession(s.id)} className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:text-red-500 ${focusRing}`} aria-label={`Borrar ${s.title}`}>✕</button>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </section>
-
-            {showSaveModal && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-                <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl dark:bg-zinc-900">
-                  <h3 className="mb-4 text-xl font-semibold text-zinc-900 dark:text-zinc-100">Guardar Unidad de Conocimiento</h3>
-                  <div className="space-y-4">
-                    <div>
-                      <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">Nombre de la sesión *</label>
-                      <input type="text" value={draftName} onChange={(e) => setDraftName(e.target.value)} placeholder="Ej: Clase de Cálculo" className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100" autoFocus />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-sm font-medium text-zinc-700 dark:text-zinc-300">Etiquetas (separadas por coma)</label>
-                      <input type="text" value={draftTags} onChange={(e) => setDraftTags(e.target.value)} placeholder="Ej: Matemáticas, Cálculo" className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100" />
-                    </div>
-                  </div>
-                  <div className="mt-6 flex gap-3">
-                    <button onClick={() => { if (saveStatus !== "saving") setShowSaveModal(false); }} className="flex-1 rounded-full border border-zinc-300 px-4 py-3 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800" disabled={saveStatus === "saving"}>Cancelar</button>
-                    <button onClick={handleConfirmSave} disabled={!draftName.trim() || saveStatus === "saving"} className={`flex-1 rounded-full bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:opacity-50 ${focusRing}`}>{saveStatus === "saving" ? saveProgress : "Confirmar y Guardar"}</button>
-                  </div>
-                </div>
+          )}
+          {/* PANEL DE TRANSCRIPCIÓN */}
+          {transcription && (
+            <Panel
+              open={openPanel === "transcript"}
+              onToggle={() => togglePanel("transcript")}
+              title="Ver transcripción completa"
+            >
+              <ScrollArea maxHeight="50vh" dark={isDarkMode} className="pr-1">
+                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">{transcription}</p>
+              </ScrollArea>
+              <button onClick={() => copyToClipboard(transcription, "tr")} className={linkBtn}>{copied === "tr" ? "Copiado ✓" : "Copiar transcripción"}</button>
+            </Panel>
+          )}
+        </div>
+        <div className="mt-8 space-y-6 lg:col-span-7 lg:mt-0">
+          {isProcessing && (
+            <div className="space-y-3 rounded-3xl bg-violet-50 p-5 dark:bg-violet-950/20" role="status" aria-live="polite">
+              <div className="flex items-center justify-center gap-2 text-sm font-medium text-violet-700 dark:text-violet-300"><Spinner className="border-violet-600 dark:border-violet-400" /><span>{processStatus}</span></div>
+              {progress.total > 1 && (<div className="h-1.5 overflow-hidden rounded-full bg-violet-200 dark:bg-violet-900"><div className="h-full rounded-full bg-violet-600 transition-all duration-500" style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>)}
+            </div>
+          )}
+          {/* PANEL DE HERRAMIENTAS (TABS + INPUT + RESPUESTA + RESULTADOS + QUIZ) */}
+          {showAsk && (
+            <Panel
+              open={openPanel === "tools"}
+              onToggle={() => togglePanel("tools")}
+              title="Herramientas de análisis"
+            >
+              <div className="grid grid-cols-4 rounded-full bg-zinc-100 p-1 dark:bg-zinc-900" role="tablist">
+                {modes.map((m) => {
+                  const disabled = m.needsSegments && !hasSegments; const active = mode === m.id;
+                  return (<button key={m.id} role="tab" aria-selected={active} onClick={() => !disabled && selectMode(m.id)} disabled={disabled} className={`h-10 rounded-full text-[13px] font-medium transition sm:text-sm ${focusRing} ${active ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300" : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"} ${disabled ? "cursor-not-allowed opacity-40" : ""}`}>{m.label}</button>);
+                })}
               </div>
-            )}
-
-            {!isRecording && !audioUrl && (sessions.length > 0 || sessionsLoading || !!sessionsError) && (
-              <section className="space-y-3" aria-label="Sesiones guardadas">
-                <h2 className="px-1 text-sm font-medium text-zinc-600 dark:text-zinc-400">Sesiones guardadas</h2>
-                {sessionsLoading && sessions.length === 0 && (<div className="flex items-center gap-2 px-1 text-sm text-zinc-500"><Spinner /><span>Cargando...</span></div>)}
-                {sessionsError && <p className="px-1 text-sm text-zinc-500">{sessionsError}</p>}
-                {sessions.length > 0 && (
-                  <div className="max-h-80 overflow-y-auto overscroll-contain pr-1">
-                    <ul className="space-y-2">
-                      {sessions.map((s) => (
-                        <li key={s.id} className="flex items-center gap-1 rounded-2xl bg-zinc-50 p-1 dark:bg-zinc-900/60">
-                          <button onClick={() => openSession(s.id)} disabled={!!openingId} className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2.5 text-left transition hover:bg-zinc-100 disabled:opacity-60 dark:hover:bg-zinc-900 ${focusRing}`}>
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300">{openingId === s.id ? <Spinner /> : <PlayIcon size={16} />}</span>
-                            <span className="min-w-0">
-                              <span className="block truncate text-sm font-medium">{s.title}</span>
-                              <span className="block text-xs text-zinc-500">{fmt(s.duration)} · {s.hasTranscript ? "transcrita" : "sin transcribir"}{s.hasMarkers ? " · temas" : ""}{s.attachmentCount ? ` · ${s.attachmentCount} adj.` : ""}</span>
-                              {s.tags && s.tags.length > 0 && (<span className="mt-1 flex flex-wrap gap-1">{s.tags.slice(0, 3).map((t, i) => (<span key={i} className="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-900 dark:text-violet-300">{t}</span>))}</span>)}
-                            </span>
-                          </button>
-                          <button onClick={() => deleteSession(s.id)} className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:text-red-500 ${focusRing}`} aria-label={`Borrar ${s.title}`}>✕</button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </section>
-            )}
-
-            {transcription && (
-              <section className="rounded-3xl border border-zinc-200 bg-zinc-50 p-5 dark:border-zinc-800 dark:bg-zinc-900/60 sm:p-6">
-                <details className="group">
-                  <summary className="flex min-h-[3rem] cursor-pointer list-none items-center justify-between text-sm font-medium text-zinc-600 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 [&::-webkit-details-marker]:hidden">
-                    <span>Ver transcripción completa</span><ChevronIcon />
-                  </summary>
-                  <div className="space-y-3 pb-1 pt-3">
-                    <p className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">{transcription}</p>
-                    <button onClick={() => copyToClipboard(transcription, "tr")} className={linkBtn}>{copied === "tr" ? "Copiado ✓" : "Copiar transcripción"}</button>
-                  </div>
-                </details>
-              </section>
-            )}
-          </div>
-
-          <div className="mt-8 space-y-6 lg:col-span-7 lg:mt-0">
-            {isProcessing && (
-              <div className="space-y-3 rounded-3xl bg-violet-50 p-5 dark:bg-violet-950/20" role="status" aria-live="polite">
-                <div className="flex items-center justify-center gap-2 text-sm font-medium text-violet-700 dark:text-violet-300"><Spinner className="border-violet-600 dark:border-violet-400" /><span>{processStatus}</span></div>
-                {progress.total > 1 && (<div className="h-1.5 overflow-hidden rounded-full bg-violet-200 dark:bg-violet-900"><div className="h-full rounded-full bg-violet-600 transition-all duration-500" style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>)}
-              </div>
-            )}
-
-            {showAsk && (
-              <section className="space-y-4" aria-label="Herramientas">
-                <div className="grid grid-cols-4 rounded-full bg-zinc-100 p-1 dark:bg-zinc-900" role="tablist">
-                  {modes.map((m) => {
-                    const disabled = m.needsSegments && !hasSegments; const active = mode === m.id;
-                    return (<button key={m.id} role="tab" aria-selected={active} onClick={() => !disabled && selectMode(m.id)} disabled={disabled} className={`h-10 rounded-full text-[13px] font-medium transition sm:text-sm ${focusRing} ${active ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300" : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"} ${disabled ? "cursor-not-allowed opacity-40" : ""}`}>{m.label}</button>);
-                  })}
+              {showQuizConfig && (
+                <div className="flex items-center justify-between gap-3 px-1">
+                  <span className="text-sm text-zinc-500">Número de preguntas</span>
+                  <div className="flex gap-2">{[5, 10, 15].map((n) => (<button key={n} onClick={() => setQuizCount(n)} aria-pressed={quizCount === n} className={`h-9 w-11 rounded-full border text-sm font-medium transition ${focusRing} ${quizCount === n ? "border-violet-500 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/40 dark:text-violet-300" : "border-zinc-200 text-zinc-600 hover:border-violet-300 dark:border-zinc-800 dark:text-zinc-400"}`}>{n}</button>))}</div>
                 </div>
-                {showQuizConfig && (
-                  <div className="flex items-center justify-between gap-3 px-1">
-                    <span className="text-sm text-zinc-500">Número de preguntas</span>
-                    <div className="flex gap-2">{[5, 10, 15].map((n) => (<button key={n} onClick={() => setQuizCount(n)} aria-pressed={quizCount === n} className={`h-9 w-11 rounded-full border text-sm font-medium transition ${focusRing} ${quizCount === n ? "border-violet-500 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/40 dark:text-violet-300" : "border-zinc-200 text-zinc-600 hover:border-violet-300 dark:border-zinc-800 dark:text-zinc-400"}`}>{n}</button>))}</div>
+              )}
+              {showInput && (
+                <>
+                  <div className={`flex items-end gap-1.5 rounded-3xl border bg-white p-2 transition dark:bg-zinc-950 ${dictActive ? "border-red-400 ring-4 ring-red-400/10" : "border-zinc-200 focus-within:border-violet-500 focus-within:ring-4 focus-within:ring-violet-500/10 dark:border-zinc-800"}`}>
+                    <textarea ref={promptRef} value={customPrompt} onChange={(e) => setCustomPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} placeholder={placeholder} rows={1} className="max-h-40 min-h-[2.75rem] flex-1 resize-none bg-transparent px-3 py-3 text-base leading-snug outline-none placeholder:text-zinc-400 sm:text-[15px]" />
+                    {canDictate && (<button onClick={toggleDictation} disabled={dictState === "busy"} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${focusRing} ${dictActive ? "animate-pulse bg-red-600 text-white" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"} ${dictState === "busy" ? "opacity-60" : ""}`} aria-label="Dictar">{dictState === "busy" ? <Spinner /> : <MicIcon />}</button>)}
+                    {mode !== "quiz" && (<button onClick={submit} disabled={!canSubmit} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 ${focusRing}`} aria-label="Enviar"><SendIcon /></button>)}
                   </div>
-                )}
-                {showInput && (
-                  <>
-                    <div className={`flex items-end gap-1.5 rounded-3xl border bg-white p-2 transition dark:bg-zinc-950 ${dictActive ? "border-red-400 ring-4 ring-red-400/10" : "border-zinc-200 focus-within:border-violet-500 focus-within:ring-4 focus-within:ring-violet-500/10 dark:border-zinc-800"}`}>
-                      <textarea ref={promptRef} value={customPrompt} onChange={(e) => setCustomPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }} placeholder={placeholder} rows={1} className="max-h-40 min-h-[2.75rem] flex-1 resize-none bg-transparent px-3 py-3 text-base leading-snug outline-none placeholder:text-zinc-400 sm:text-[15px]" />
-                      {canDictate && (<button onClick={toggleDictation} disabled={dictState === "busy"} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${focusRing} ${dictActive ? "animate-pulse bg-red-600 text-white" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"} ${dictState === "busy" ? "opacity-60" : ""}`} aria-label="Dictar">{dictState === "busy" ? <Spinner /> : <MicIcon />}</button>)}
-                      {mode !== "quiz" && (<button onClick={submit} disabled={!canSubmit} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 ${focusRing}`} aria-label="Enviar"><SendIcon /></button>)}
+                  {mode === "quiz" && (<button onClick={submit} disabled={!canSubmit} className={primaryBtn}>Generar {quizCount} preguntas</button>)}
+                  {mode !== "quiz" && !customPrompt.trim() && !parsedCitations.length && !resultsVisible && (mode === "answer" || hasSegments) && (
+                    <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
+                      {suggestions.map((s) => (<button key={s} onClick={() => { setCustomPrompt(s); promptRef.current?.focus(); }} className={`h-9 shrink-0 rounded-full border border-zinc-200 px-4 text-[13px] text-zinc-600 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-violet-800 dark:hover:bg-violet-950/40 dark:hover:text-violet-300 ${focusRing}`}>{s}</button>))}
                     </div>
-                    {mode === "quiz" && (<button onClick={submit} disabled={!canSubmit} className={primaryBtn}>Generar {quizCount} preguntas</button>)}
-                    {mode !== "quiz" && !customPrompt.trim() && !parsedCitations.length && !resultsVisible && (mode === "answer" || hasSegments) && (
-                      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
-                        {suggestions.map((s) => (<button key={s} onClick={() => { setCustomPrompt(s); promptRef.current?.focus(); }} className={`h-9 shrink-0 rounded-full border border-zinc-200 px-4 text-[13px] text-zinc-600 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-violet-800 dark:hover:bg-violet-950/40 dark:hover:text-violet-300 ${focusRing}`}>{s}</button>))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </section>
-            )}
-
-            {showAsk && mode === "answer" && parsedCitations.length > 0 && (
-              <section className="space-y-4 rounded-3xl bg-zinc-50 p-5 dark:bg-zinc-900/60 sm:p-6">
-                <div className="space-y-3">
-                  {parsedCitations.map((chunk, i) => {
-                    if (chunk.type === 'text') return chunk.content ? <div key={i} className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-zinc-800 dark:text-zinc-200">{chunk.content}</div> : null;
-                    if (chunk.kind === 'pdf' && chunk.fragment) {
-                      return (
-                        <div key={i} className="rounded-xl border-l-4 border-violet-500 bg-violet-50 p-4 dark:bg-violet-950/30 dark:border-violet-600">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-semibold text-violet-700 dark:text-violet-300">📄 {chunk.fragment.docName} · Página {chunk.fragment.page}</span>
-                            <button onClick={() => handleCitationClick(chunk)} className="text-xs text-violet-600 hover:underline dark:text-violet-400">Ver en visor →</button>
-                          </div>
-                          <p className="text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 italic">"{chunk.fragment.text}"</p>
-                        </div>
-                      );
-                    }
-                    return (<button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-2 py-0.5 mx-1 rounded bg-violet-100 text-violet-700 text-xs font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">{chunk.label}</button>);
-                  })}
-                </div>
-                <div className="flex flex-wrap gap-4 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                  <button onClick={() => { const text = parsedCitations.map(c => c.type === 'text' ? c.content : c.label).join(''); copyToClipboard(text, "answer"); }} className={linkBtn}>{copied === "answer" ? "Copiado ✓" : "Copiar"}</button>
-                  <button onClick={() => toggleSpeech(parsedCitations.map(c => c.type === 'text' ? c.content : '').join(''))} className={`${linkBtn} flex items-center gap-1.5`}>{isSpeaking ? <PauseIcon size={14} /> : <SpeakerIcon size={14} />} {isSpeaking ? "Detener" : "Escuchar"}</button>
-                  
-                  {/* CORRECCIÓN: Botones de 1 clic para Nota y Tarea */}
-                  <button onClick={() => saveQuickItem("note")} className={`${linkBtn} font-medium !text-violet-700 dark:!text-violet-300 flex items-center gap-1`}>📝 Guardar como Nota</button>
-                  <button onClick={() => saveQuickItem("task")} className={`${linkBtn} font-medium !text-amber-700 dark:!text-amber-300 flex items-center gap-1`}>📌 Guardar como Tarea</button>
-                  
-                  <button onClick={() => { setParsedCitations([]); if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel(); setIsSpeaking(false); }} className={linkBtn}>Limpiar</button>
-                </div>
-              </section>
-            )}
-
-            {resultsVisible && (
-              <section className="space-y-3" aria-live="polite">
-                {markersLoading && (<div className="flex items-center justify-center gap-2 py-2 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>{mode === "topics" ? "Detectando temas..." : "Buscando momentos..."}</span></div>)}
-                {markersError && (<div className="space-y-2 text-center"><p className="text-sm text-red-600 dark:text-red-400">{markersError}</p>{mode === "topics" && (<button onClick={() => findMarkers(true)} className={`${linkBtn} !text-violet-700 dark:!text-violet-300`}>🔄 Analizar y generar nuevos temas</button>)}</div>)}
-                
-                {/* CORRECCIÓN: Botón explícito para regenerar temas si ya existen */}
-                {mode === "topics" && markers.length > 0 && !markersLoading && (
-                  <div className="flex justify-end">
-                    <button onClick={() => findMarkers(true)} className={`${linkBtn} !text-violet-700 dark:!text-violet-300 flex items-center gap-1`}>
-                      <RefreshIcon size={14} /> Analizar y generar nuevos temas
-                    </button>
-                  </div>
-                )}
-
-                {markers.length > 0 && (
-                  <>
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-sm text-zinc-500">{markers.length} {mode === "topics" ? (markers.length === 1 ? "tema" : "temas") : markers.length === 1 ? "momento" : "momentos"}</span>
-                      <div className="flex gap-4">
-                        <button onClick={playAllMarkers} className={`${linkBtn} font-medium !text-violet-700 dark:!text-violet-300`}>Reproducir todos</button>
-                        <button onClick={stopPlayback} className={linkBtn}>Parar</button>
-                      </div>
-                    </div>
-                    <div className="max-h-96 overflow-y-auto overscroll-contain pr-1">
-                      <ul className="space-y-2">
-                        {markers.map((m) => {
-                          const active = m.id === activeId;
+                  )}
+                </>
+              )}
+              {/* RESPUESTA DE LA IA */}
+              {mode === "answer" && parsedCitations.length > 0 && (
+                <div className="space-y-4 rounded-2xl bg-white p-4 dark:bg-zinc-950 shadow-sm">
+                  <ScrollArea maxHeight="50vh" dark={isDarkMode} className="pr-1">
+                    <div className="space-y-3">
+                      {parsedCitations.map((chunk, i) => {
+                        if (chunk.type === 'text') return chunk.content ? <div key={i} className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-zinc-800 dark:text-zinc-200">{chunk.content}</div> : null;
+                        if (chunk.kind === 'pdf' && chunk.fragment) {
                           return (
-                            <li key={m.id}>
-                              <button onClick={() => (active ? stopPlayback() : playMarker(m))} aria-pressed={active} className={`flex w-full items-start gap-3 rounded-2xl p-3.5 text-left transition ${focusRing} ${active ? "bg-violet-50 ring-1 ring-violet-300 dark:bg-violet-950/40 dark:ring-violet-800" : "bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-900/60 dark:hover:bg-zinc-900"}`}>
-                                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${active ? "bg-violet-600 text-white" : "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300"}`}>{active ? <PauseIcon size={16} /> : <PlayIcon size={16} />}</span>
-                                <span className="min-w-0 flex-1">
-                                  <span className="flex items-baseline justify-between gap-3"><span className="text-sm font-medium leading-snug">{m.title}</span><span className="shrink-0 font-mono text-xs tabular-nums text-zinc-500">{fmt(m.start)}</span></span>
-                                  {m.summary && <span className="mt-1 block text-[13px] leading-snug text-zinc-600 dark:text-zinc-400">{m.summary}</span>}
-                                </span>
-                              </button>
-                            </li>
+                            <div key={i} className="rounded-xl border-l-4 border-violet-500 bg-violet-50 p-4 dark:bg-violet-950/30 dark:border-violet-600">
+                              <div className="flex items-center justify-between mb-2">
+                                <span className="text-xs font-semibold text-violet-700 dark:text-violet-300">📄 {chunk.fragment.docName} · Página {chunk.fragment.page}</span>
+                                <button onClick={() => handleCitationClick(chunk)} className="text-xs text-violet-600 hover:underline dark:text-violet-400">Ver en visor →</button>
+                              </div>
+                              <p className="text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 italic">"{chunk.fragment.text}"</p>
+                            </div>
                           );
-                        })}
-                      </ul>
+                        }
+                        return (<button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-2 py-0.5 mx-1 rounded bg-violet-100 text-violet-700 text-xs font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">{chunk.label}</button>);
+                      })}
                     </div>
-                  </>
-                )}
-              </section>
-            )}
-
-            {showAsk && mode === "quiz" && quizLoading && (<div className="flex items-center justify-center gap-2 py-4 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>Preparando preguntas...</span></div>)}
-            {showAsk && mode === "quiz" && quizError && !quizLoading && (<p className="text-center text-sm text-red-600 dark:text-red-400">{quizError}</p>)}
-            {showAsk && mode === "quiz" && currentQ && !quizFinished && (
-              <section className="space-y-5 rounded-3xl bg-zinc-50 p-5 dark:bg-zinc-900/60 sm:p-6">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-zinc-500">
-                    <span>Pregunta {qIndex + 1} de {quiz.length}</span>
-                    <div className="flex gap-2">
-                      {/* CORRECCIÓN: Ocultar botón guardar si el quiz viene del historial */}
-                      {!isQuizFromHistory && (
-                        <button onClick={saveQuizToHistory} className={linkBtn}>💾 Guardar</button>
+                  </ScrollArea>
+                  <div className="flex flex-wrap gap-4 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                    <button onClick={() => { const text = parsedCitations.map(c => c.type === 'text' ? c.content : c.label).join(''); copyToClipboard(text, "answer"); }} className={linkBtn}>{copied === "answer" ? "Copiado ✓" : "Copiar"}</button>
+                    <button onClick={() => toggleSpeech(parsedCitations.map(c => c.type === 'text' ? c.content : '').join(''))} className={`${linkBtn} flex items-center gap-1.5`}>{isSpeaking ? <PauseIcon size={14} /> : <SpeakerIcon size={14} />} {isSpeaking ? "Detener" : "Escuchar"}</button>
+                    <button onClick={() => saveQuickItem("note")} disabled={quickSaving} className={`${linkBtn} font-medium !text-violet-700 dark:!text-violet-300 flex items-center gap-1 disabled:opacity-40`}>📝 Guardar como Nota</button>
+                    <button onClick={() => saveQuickItem("task")} disabled={quickSaving} className={`${linkBtn} font-medium !text-amber-700 dark:!text-amber-300 flex items-center gap-1 disabled:opacity-40`}>📌 Guardar como Tarea</button>
+                    <button onClick={() => { setParsedCitations([]); if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel(); setIsSpeaking(false); }} className={linkBtn}>Limpiar</button>
+                  </div>
+                </div>
+              )}
+              {/* RESULTADOS DE MARCADORES/TEMAS */}
+              {resultsVisible && (
+                <div className="space-y-3" aria-live="polite">
+                  {markersLoading && (
+                    <div className="flex items-center justify-center gap-2 py-2 text-sm text-zinc-600 dark:text-zinc-400">
+                      <Spinner />
+                      <span>{mode === "topics" ? "Detectando temas..." : "Buscando momentos..."}</span>
+                    </div>
+                  )}
+                  {markersError && (
+                    <div className="space-y-2 text-center">
+                      <p className="text-sm text-red-600 dark:text-red-400">{markersError}</p>
+                      {mode === "topics" && (
+                        <button onClick={() => findMarkers("", "topics")} className={`${linkBtn} !text-violet-700 dark:!text-violet-300`}>🔄 Analizar y generar nuevos temas</button>
                       )}
-                      <button onClick={exitQuiz} className={linkBtn}>Salir</button>
+                    </div>
+                  )}
+                  {mode === "topics" && !markersLoading && !markersError && markers.length > 0 && (
+                    <p className="text-center text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                      ✅ {markers.length} tema(s) guardados en el historial de la sesión
+                    </p>
+                  )}
+                  {mode === "markers" && markers.length > 0 && (
+                    <>
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-sm text-zinc-500">{markers.length} {markers.length === 1 ? "momento" : "momentos"}</span>
+                        <div className="flex items-center gap-4">
+                          {marksSavedId ? (
+                            <>
+                              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">✓ Guardada</span>
+                              <button onClick={() => deleteHistoryItem(marksSavedId)} className={`${linkBtn} font-medium !text-red-600 dark:!text-red-400`}>🗑️ Borrar</button>
+                            </>
+                          ) : (
+                            <button onClick={persistMarkers} disabled={savingMarks} className={`${linkBtn} font-medium !text-emerald-700 dark:!text-emerald-300 disabled:opacity-50`}>{savingMarks ? "Guardando…" : "💾 Guardar marca"}</button>
+                          )}
+                          <button onClick={playAllMarkers} className={`${linkBtn} font-medium !text-violet-700 dark:!text-violet-300`}>Reproducir todos</button>
+                          <button onClick={stopPlayback} className={linkBtn}>Parar</button>
+                        </div>
+                      </div>
+                      <ScrollArea maxHeight="40vh" dark={isDarkMode} className="pr-1">
+                        <ul className="space-y-2">
+                          {markers.map((m) => {
+                            const active = m.id === activeId;
+                            return (
+                              <li key={m.id}>
+                                <button onClick={() => (active ? stopPlayback() : playMarker(m))} aria-pressed={active} className={`flex w-full items-start gap-3 rounded-2xl p-3.5 text-left transition ${focusRing} ${active ? "bg-violet-50 ring-1 ring-violet-300 dark:bg-violet-950/40 dark:ring-violet-800" : "bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-900/60 dark:hover:bg-zinc-900"}`}>
+                                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${active ? "bg-violet-600 text-white" : "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300"}`}>{active ? <PauseIcon size={16} /> : <PlayIcon size={16} />}</span>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="flex items-baseline justify-between gap-3"><span className="text-sm font-medium leading-snug">{m.title}</span><span className="shrink-0 font-mono text-xs tabular-nums text-zinc-500">{fmt(m.start)}</span></span>
+                                    {m.summary && <span className="mt-1 block text-[13px] leading-snug text-zinc-600 dark:text-zinc-400">{m.summary}</span>}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </ScrollArea>
+                    </>
+                  )}
+                </div>
+              )}
+              {/* QUIZ */}
+              {mode === "quiz" && quizLoading && (<div className="flex items-center justify-center gap-2 py-4 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>Preparando preguntas...</span></div>)}
+              {mode === "quiz" && quizError && !quizLoading && (<p className="text-center text-sm text-red-600 dark:text-red-400">{quizError}</p>)}
+              {mode === "quiz" && currentQ && !quizFinished && (
+                <div className="space-y-5 rounded-2xl bg-white p-5 dark:bg-zinc-950 shadow-sm">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-zinc-500">
+                      <span>Pregunta {qIndex + 1} de {quiz.length}</span>
+                      <div className="flex gap-2">
+                        {!isQuizFromHistory && (
+                          <button onClick={saveQuizToHistory} disabled={quizAlreadySaved} className={`${linkBtn} ${quizAlreadySaved ? "opacity-50 cursor-not-allowed" : ""}`}>
+                            {quizAlreadySaved ? "✓ Guardado" : "💾 Guardar"}
+                          </button>
+                        )}
+                        <button onClick={exitQuiz} className={linkBtn}>Salir</button>
+                      </div>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                      <div className="h-full rounded-full bg-violet-600 transition-all duration-300" style={{ width: `${(qIndex / quiz.length) * 100}%` }} />
                     </div>
                   </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"><div className="h-full rounded-full bg-violet-600 transition-all duration-300" style={{ width: `${(qIndex / quiz.length) * 100}%` }} /></div>
+                  <p className="text-base font-medium leading-snug">{currentQ.question}</p>
+                  <div className="space-y-2">
+                    {currentQ.options.map((opt, i) => (
+                      <button key={i} onClick={() => pickAnswer(i)} disabled={picked !== null} className={`flex w-full items-start gap-3 rounded-2xl border p-3.5 text-left text-sm leading-snug transition ${focusRing} ${optionClass(i)}`}>
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-xs font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          {picked !== null && i === currentQ.correct ? <CheckIcon /> : picked === i ? <CrossIcon /> : LETTERS[i]}
+                        </span>
+                        <span className="min-w-0 flex-1 pt-0.5">{opt}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {picked !== null && (
+                    <div className="space-y-3 rounded-2xl bg-zinc-50 p-4 dark:bg-zinc-900">
+                      <p className={`text-sm font-semibold ${picked === currentQ.correct ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>
+                        {picked === currentQ.correct ? "¡Correcto!" : `Incorrecto. Era ${LETTERS[currentQ.correct]}.`}
+                      </p>
+                      {currentQ.explanation && (
+                        <div className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                          {parseAndValidateCitations(currentQ.explanation, segments, attachments).map((chunk, i) =>
+                            chunk.type === "text" ? (
+                              <span key={i}>{chunk.content}</span>
+                            ) : (
+                              <button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">
+                                {chunk.label}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      )}
+                      {(typeof currentQ.at === "number" || currentQ.ref) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Fuente</span>
+                          {typeof currentQ.at === "number" && (
+                            <button onClick={() => playSource(currentQ.at!)} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition">
+                              ▶ Escuchar desde {fmt(currentQ.at)}
+                            </button>
+                          )}
+                          {currentQ.ref && parseAndValidateCitations(currentQ.ref, segments, attachments).map((chunk, i) =>
+                            chunk.type === "text" ? (
+                              chunk.content.trim() ? <span key={`t${i}`} className="text-xs text-zinc-500 italic">"{chunk.content.trim().slice(0, 140)}"</span> : null
+                            ) : (
+                              <button key={`c${i}`} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">
+                                {chunk.label}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      )}
+                      <button onClick={nextQuestion} className={primaryBtn}>{qIndex + 1 === quiz.length ? "Ver resultado" : "Siguiente"}</button>
+                    </div>
+                  )}
                 </div>
-                <p className="text-base font-medium leading-snug">{currentQ.question}</p>
-                <div className="space-y-2">
-                  {currentQ.options.map((opt, i) => (
-                    <button key={i} onClick={() => pickAnswer(i)} disabled={picked !== null} className={`flex w-full items-start gap-3 rounded-2xl border p-3.5 text-left text-sm leading-snug transition ${focusRing} ${optionClass(i)}`}>
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-xs font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{picked !== null && i === currentQ.correct ? <CheckIcon /> : picked === i ? <CrossIcon /> : LETTERS[i]}</span>
-                      <span className="min-w-0 flex-1 pt-0.5">{opt}</span>
-                    </button>
+              )}
+              {mode === "quiz" && quizFinished && (
+                <div className="space-y-5 rounded-2xl bg-white p-5 dark:bg-zinc-950 shadow-sm">
+                  <div className="space-y-1 text-center">
+                    <p className="text-4xl font-light tabular-nums">{score}<span className="text-xl text-zinc-400"> / {quiz.length}</span></p>
+                    <p className="text-sm text-zinc-500">{score === quiz.length ? "¡Perfecto!" : score >= quiz.length * 0.7 ? "Muy bien." : "Vale la pena repasar."}</p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {!isQuizFromHistory && (
+                      <button onClick={saveQuizToHistory} disabled={quizAlreadySaved}
+                        className={`${primaryBtn} !bg-white !text-violet-700 ring-1 ring-violet-300 hover:!bg-violet-50 dark:!bg-zinc-950 dark:!text-violet-300 dark:ring-violet-800 ${quizAlreadySaved ? "opacity-50 cursor-not-allowed" : ""}`}>
+                        {quizAlreadySaved ? "✓ Guardado" : "💾 Guardar"}
+                      </button>
+                    )}
+                    <button onClick={retryQuiz} className={primaryBtn}>Repetir</button>
+                    <button onClick={exitQuiz} className={primaryBtn}>Nuevo quiz</button>
+                  </div>
+                </div>
+              )}
+            </Panel>
+          )}
+          {/* PANEL DE HISTORIAL CON ÍTEMS COLAPSABLES */}
+          {hasActiveSession && (
+            <Panel
+              open={openPanel === "history"}
+              onToggle={() => togglePanel("history")}
+              title="Historial de la Sesión"
+              badge={sessionHistory.length || undefined}
+            >
+              {sessionHistory.length > 0 && (
+                <div className="flex gap-1.5 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {([
+                    { id: "all", label: "Todos" }, { id: "task", label: "📌 Tareas" },
+                    { id: "note", label: "📝 Notas" }, { id: "quiz", label: "🎯 Quizzes" },
+                    { id: "markers", label: "🏷️ Temas" }, { id: "marks", label: "🔖 Marcas" }, { id: "system", label: "🔄 Sistema" },
+                  ] as { id: HistoryFilter; label: string }[]).map(f => (
+                    <button key={f.id} onClick={() => setHistoryFilter(f.id)} className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${historyFilter === f.id ? "bg-violet-600 text-white" : "bg-white text-zinc-600 hover:bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"}`}>{f.label}</button>
                   ))}
                 </div>
-                {picked !== null && (
-                  <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm dark:bg-zinc-950">
-                    <p className={`text-sm font-semibold ${picked === currentQ.correct ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>{picked === currentQ.correct ? "¡Correcto!" : `Incorrecto. Era ${LETTERS[currentQ.correct]}.`}</p>
-                    {currentQ.explanation && <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-400">{currentQ.explanation}</p>}
-                    <button onClick={nextQuestion} className={primaryBtn}>{qIndex + 1 === quiz.length ? "Ver resultado" : "Siguiente"}</button>
-                  </div>
-                )}
-              </section>
-            )}
-            {showAsk && mode === "quiz" && quizFinished && (
-              <section className="space-y-5 rounded-3xl bg-zinc-50 p-5 dark:bg-zinc-900/60 sm:p-6">
-                <div className="space-y-1 text-center">
-                  <p className="text-4xl font-light tabular-nums">{score}<span className="text-xl text-zinc-400"> / {quiz.length}</span></p>
-                  <p className="text-sm text-zinc-500">{score === quiz.length ? "¡Perfecto!" : score >= quiz.length * 0.7 ? "Muy bien." : "Vale la pena repasar."}</p>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-3">
-                  {!isQuizFromHistory && (
-                    <button onClick={saveQuizToHistory} className={`${primaryBtn} !bg-white !text-violet-700 ring-1 ring-violet-300 hover:!bg-violet-50 dark:!bg-zinc-950 dark:!text-violet-300 dark:ring-violet-800`}>💾 Guardar</button>
-                  )}
-                  <button onClick={retryQuiz} className={primaryBtn}>Repetir</button>
-                  <button onClick={exitQuiz} className={primaryBtn}>Nuevo quiz</button>
-                </div>
-              </section>
-            )}
+              )}
+              {filteredHistory.length === 0 ? (
+                <p className="text-sm text-zinc-500">{sessionHistory.length === 0 ? "Aún no hay elementos en el historial." : "No hay elementos con este filtro."}</p>
+              ) : (
+                <ScrollArea maxHeight="55vh" dark={isDarkMode} className="pr-1">
+                  <ul className="space-y-2">
+                    {filteredHistory.map((item) => {
+                      const isQuiz = item.type === 'quiz';
+                      const isMarkers = item.type === 'markers' || item.type === 'marks';
+                      const isLongContent = item.type === 'note' || item.type === 'task' || item.type === 'qa';
+                      const isExpanded = expandedId === item.id;
+                      const contentChunks = (!isQuiz && !isMarkers) ? parseAndValidateCitations(item.content, segments, attachments) : [];
 
-            {/* HISTORIAL CON FILTROS SEPARADOS Y RENDERIZADO CORRECTO DE MARKERS */}
-            {hasActiveSession && (
-              <section className="rounded-3xl border border-zinc-200 bg-zinc-50 p-5 dark:border-zinc-800 dark:bg-zinc-900/60 sm:p-6">
-                <details className="group" open={sessionHistory.length > 0}>
-                  <summary className="flex min-h-[3rem] cursor-pointer list-none items-center justify-between text-sm font-medium text-zinc-600 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 [&::-webkit-details-marker]:hidden">
-                    <span>Historial de la Sesión{sessionHistory.length > 0 && (<span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">{sessionHistory.length}</span>)}</span>
-                    <ChevronIcon />
-                  </summary>
-                  <div className="space-y-3 pb-1 pt-3">
-                    {sessionHistory.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pb-2">
-                        {([
-                          { id: "all", label: "Todos" }, { id: "qa", label: "💬 Preguntas" }, { id: "task", label: "📌 Tareas" },
-                          { id: "note", label: "📝 Notas" }, { id: "quiz", label: "🎯 Quizzes" }, { id: "markers", label: "🏷️ Temas" }, { id: "system", label: "🔄 Sistema" },
-                        ] as { id: HistoryFilter; label: string }[]).map(f => (
-                          <button key={f.id} onClick={() => setHistoryFilter(f.id)} className={`rounded-full px-3 py-1 text-xs font-medium transition ${historyFilter === f.id ? "bg-violet-600 text-white" : "bg-white text-zinc-600 hover:bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"}`}>{f.label}</button>
-                        ))}
-                      </div>
-                    )}
-                    {filteredHistory.length === 0 ? (
-                      <p className="text-sm text-zinc-500">{sessionHistory.length === 0 ? "Aún no hay elementos en el historial." : "No hay elementos con este filtro."}</p>
-                    ) : (
-                      <ul className="space-y-3">
-                        {filteredHistory.map((item) => {
-                          const isQuiz = item.type === 'quiz';
-                          const isMarkers = item.type === 'markers';
-                          const contentChunks = (!isQuiz && !isMarkers) ? parseAndValidateCitations(item.content, segments, attachments) : [];
-                          return (
-                            <li key={item.id} className={`rounded-xl p-3 shadow-sm ${item.type === 'system_update' ? 'bg-zinc-100 dark:bg-zinc-800/50' : item.type === 'quiz' ? 'bg-amber-50 dark:bg-amber-950/30' : item.type === 'markers' ? 'bg-blue-50 dark:bg-blue-950/30' : 'bg-white dark:bg-zinc-900'}`}>
-                              <div className="flex items-center justify-between">
-                                <span className={`text-xs font-bold uppercase tracking-wider ${item.type === "task" ? "text-amber-600 dark:text-amber-400" : item.type === "quiz" ? "text-amber-600 dark:text-amber-400" : item.type === "markers" ? "text-blue-600 dark:text-blue-400" : item.type === "system_update" ? "text-zinc-500 dark:text-zinc-400" : "text-violet-600 dark:text-violet-400"}`}>
-                                  {item.type === "task" ? "📌 Tarea" : item.type === "quiz" ? "🎯 Quiz" : item.type === "markers" ? "🏷️ Temas" : item.type === "system_update" ? "🔄 Sistema" : item.type === "note" ? "📝 Nota" : "💬 Pregunta/Respuesta"}
-                                </span>
-                                <span className="text-xs text-zinc-400">{new Date(item.timestamp).toLocaleString("es-CO")}</span>
+                      return (
+                        <li key={item.id} className={`rounded-xl shadow-sm overflow-hidden ${historyCardBg(item.type)}`}>
+                          <button
+                            type="button"
+                            onClick={() => isLongContent ? toggleExpanded(item.id) : undefined}
+                            className={`w-full text-left p-3 ${isLongContent ? "cursor-pointer hover:bg-black/5 dark:hover:bg-white/5" : "cursor-default"}`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className={`text-xs font-bold uppercase tracking-wider ${historyTypeColor(item.type)}`}>
+                                {historyTypeLabel(item.type)}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs text-zinc-400">{new Date(item.timestamp).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</span>
+                                {isLongContent && (
+                                  <span className={`transition-transform duration-200 ${isExpanded ? "rotate-90" : ""}`}>
+                                    <ChevronIcon />
+                                  </span>
+                                )}
                               </div>
-                              <h4 className={`mt-1 font-medium ${item.type === 'system_update' ? 'text-zinc-600 dark:text-zinc-300' : 'text-zinc-800 dark:text-zinc-200'}`}>{item.title}</h4>
-                              {isQuiz ? (
-                                <div className="mt-2"><button onClick={() => loadQuizFromHistory(item.content)} className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-200 dark:bg-amber-900 dark:text-amber-300 transition">🔄 Repetir este quiz</button></div>
-                              ) : isMarkers ? (
-                                <div className="mt-2 space-y-2">
-                                  {(() => {
-                                    try {
-                                      const data = JSON.parse(item.content);
-                                      return (
-                                        <>
-                                          <p className="text-xs text-zinc-500 italic">Pregunta: {data.question}</p>
-                                          <ul className="space-y-1">
-                                            {data.markers.map((m: Marker, idx: number) => (
-                                              <li key={idx}>
-                                                <button onClick={() => playSegment({ start: m.start, end: m.end, text: m.summary })} className="flex w-full items-center gap-2 rounded-lg bg-white p-2 text-left text-xs hover:bg-zinc-50 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition">
-                                                  <span className="font-mono text-violet-600 dark:text-violet-400">{fmt(m.start)}</span>
-                                                  <span className="flex-1 text-zinc-700 dark:text-zinc-300">{m.title}</span>
-                                                </button>
-                                              </li>
-                                            ))}
-                                          </ul>
-                                          <button onClick={() => restoreMarkersFromHistory(item.content)} className="inline-flex items-center gap-1 rounded-lg bg-blue-100 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 transition">🔄 Restaurar estos temas</button>
-                                        </>
-                                      );
-                                    } catch { return <p className="text-xs text-zinc-500">Datos no disponibles</p>; }
-                                  })()}
-                                </div>
-                              ) : (
-                                <div className={`mt-1 text-sm whitespace-pre-wrap ${item.type === 'system_update' ? 'text-zinc-500 dark:text-zinc-400' : 'text-zinc-600 dark:text-zinc-400'}`}>
+                            </div>
+                            <h4 className={`mt-1 font-medium ${item.type === 'system_update' ? 'text-zinc-600 dark:text-zinc-300' : 'text-zinc-800 dark:text-zinc-200'}`}>{item.title}</h4>
+                            {isLongContent && !isExpanded && item.content && (
+                              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2">
+                                {item.content.replace(/\[(AUDIO|PDF|MIDI|VIDEO|ATT_AUDIO):[^\]]+\]/g, "…").slice(0, 140)}
+                              </p>
+                            )}
+                          </button>
+
+                          {isQuiz ? (
+                            <div className="px-3 pb-3 flex flex-wrap gap-2">
+                              <button onClick={() => loadQuizFromHistory(item.content)} className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-200 dark:bg-amber-900 dark:text-amber-300 transition">🔄 Repetir este quiz</button>
+                              <button onClick={() => deleteHistoryItem(item.id)} className="inline-flex items-center gap-1 rounded-lg bg-red-100 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 transition">🗑️ Borrar</button>
+                            </div>
+                          ) : isMarkers ? (
+                            <div className="px-3 pb-3 space-y-2">
+                              {(() => {
+                                try {
+                                  const data = JSON.parse(item.content);
+                                  return (
+                                    <>
+                                      {data.question ? <p className="text-xs text-zinc-500 italic">Pregunta: {data.question}</p> : null}
+                                      <ScrollArea maxHeight="30vh" dark={isDarkMode} className="pr-1">
+                                        <ul className="space-y-1">
+                                          {data.markers.map((m: Marker, idx: number) => (
+                                            <li key={idx}>
+                                              <button onClick={() => playSegment({ start: m.start, end: m.end, text: m.summary })} className="flex w-full items-center gap-2 rounded-lg bg-white p-2 text-left text-xs hover:bg-zinc-50 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition">
+                                                <span className="font-mono text-violet-600 dark:text-violet-400">{fmt(m.start)}</span>
+                                                <span className="flex-1 text-zinc-700 dark:text-zinc-300">{m.title}</span>
+                                              </button>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      </ScrollArea>
+                                      <div className="flex flex-wrap gap-2">
+                                        {!data.question && (
+                                          <button onClick={() => findMarkers("", "topics")} disabled={markersLoading} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition disabled:opacity-50">
+                                            {markersLoading ? "Regenerando..." : "🔄 Nuevos temas"}
+                                          </button>
+                                        )}
+                                        {item.type === "marks" && (
+                                          <button onClick={() => deleteHistoryItem(item.id)} className="inline-flex items-center gap-1 rounded-lg bg-red-100 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 transition">🗑️ Borrar</button>
+                                        )}
+                                      </div>
+                                    </>
+                                  );
+                                } catch { return <p className="text-xs text-zinc-500">Datos no disponibles</p>; }
+                              })()}
+                            </div>
+                          ) : isLongContent && isExpanded ? (
+                            <div className="px-3 pb-3">
+                              <ScrollArea maxHeight="40vh" dark={isDarkMode} className="pr-1">
+                                <div className={`text-sm whitespace-pre-wrap ${item.type === 'system_update' ? 'text-zinc-500 dark:text-zinc-400' : 'text-zinc-600 dark:text-zinc-400'}`}>
                                   {contentChunks.map((chunk, i) => chunk.type === 'text' ? (<span key={i}>{chunk.content}</span>) : (
                                     <button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">{chunk.label}</button>
                                   ))}
                                 </div>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                </details>
-              </section>
-            )}
-
-            {/* ARCHIVOS DE APOYO: AHORA SOLO LISTA, SIN EXPANSIÓN INLINE */}
-            {hasActiveSession && (
-              <section className="rounded-3xl border border-zinc-200 bg-zinc-50 p-5 dark:border-zinc-800 dark:bg-zinc-900/60 sm:p-6">
-                <details className="group" open>
-                  <summary className="flex min-h-[3rem] cursor-pointer list-none items-center justify-between text-sm font-medium text-zinc-600 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 [&::-webkit-details-marker]:hidden">
-                    <span>Archivos de apoyo {attachments.length > 0 && (<span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">{attachments.length}</span>)}</span>
-                    <ChevronIcon />
-                  </summary>
-                  <div className="space-y-3 pb-1 pt-3">
-                    <input type="file" accept=".pdf, audio/*, video/*, .mid, .midi" multiple ref={supportingFilesRef} onChange={handleSupportingFilesChange} disabled={readingFiles} hidden />
-                    <button onClick={() => supportingFilesRef.current?.click()} disabled={readingFiles} className={`flex w-full flex-col items-center gap-1 rounded-2xl border border-dashed border-zinc-300 px-4 py-5 text-sm text-zinc-600 transition hover:border-violet-400 hover:bg-violet-50/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-violet-700 dark:hover:bg-violet-950/20 ${focusRing}`}>
-                      <span className="inline-flex items-center gap-2 font-medium"><UploadIcon /> Añadir archivos</span>
-                      <span className="text-xs text-zinc-400">PDF, Audio, Video, MIDI</span>
-                    </button>
-                    {readingFiles && (<div className="flex items-center gap-2 text-sm text-zinc-500"><Spinner /><span>Procesando...</span></div>)}
-                    {attachments.length > 0 && (
-                      <ul className="space-y-2">
-                        {attachments.map((att) => (
-                          <li key={att.id} className="rounded-xl bg-white shadow-sm dark:bg-zinc-900">
-                            {/* CORRECCIÓN: Al hacer clic, abrir modal en lugar de expandir inline */}
-                            <div 
-                              className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800 transition rounded-xl"
-                              onClick={() => setAttachmentModalData(att)}
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
-                                  <FileIcon type={att.type} />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <span className="block truncate text-sm text-zinc-700 dark:text-zinc-300">{att.name}</span>
-                                  <span className="text-xs text-zinc-400">{(att.size / 1024 / 1024).toFixed(1)} MB{att.type === "pdf" && att.pages && ` · ${att.pages} pág.`}</span>
-                                </div>
-                              </div>
-                              <button
-                                onClick={(e) => { e.stopPropagation(); removeAttachment(att.id); }}
-                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:text-red-500 ${focusRing}`}
-                              >
-                                ✕
-                              </button>
+                              </ScrollArea>
                             </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </details>
-              </section>
-            )}
-          </div>
+                          ) : item.type === 'system_update' ? (
+                            <div className={`px-3 pb-3 text-sm whitespace-pre-wrap text-zinc-500 dark:text-zinc-400`}>
+                              {contentChunks.map((chunk, i) => chunk.type === 'text' ? (<span key={i}>{chunk.content}</span>) : null)}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ScrollArea>
+              )}
+            </Panel>
+          )}
+          {/* PANEL DE ARCHIVOS DE APOYO */}
+          {hasActiveSession && (
+            <Panel
+              open={openPanel === "files"}
+              onToggle={() => togglePanel("files")}
+              title="Archivos de apoyo"
+              badge={attachments.length || undefined}
+            >
+              <input type="file" accept=".pdf, audio/*, video/*, .mid, .midi" multiple ref={supportingFilesRef} onChange={handleSupportingFilesChange} disabled={readingFiles} hidden />
+              <button onClick={() => supportingFilesRef.current?.click()} disabled={readingFiles} className={`flex w-full flex-col items-center gap-1 rounded-2xl border border-dashed border-zinc-300 px-4 py-5 text-sm text-zinc-600 transition hover:border-violet-400 hover:bg-violet-50/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-violet-700 dark:hover:bg-violet-950/20 ${focusRing}`}>
+                <span className="inline-flex items-center gap-2 font-medium"><UploadIcon /> Añadir archivos</span>
+                <span className="text-xs text-zinc-400">PDF, Audio, Video, MIDI</span>
+              </button>
+              {readingFiles && (<div className="flex items-center gap-2 text-sm text-zinc-500"><Spinner /><span>Procesando...</span></div>)}
+              {attachments.length > 0 && (
+                <ScrollArea maxHeight="40vh" dark={isDarkMode} className="pr-1">
+                  <ul className="space-y-2">
+                    {attachments.map((att) => (
+                      <li key={att.id} className="rounded-xl bg-white shadow-sm dark:bg-zinc-900">
+                        <div
+                          className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800 transition rounded-xl"
+                          onClick={() => setAttachmentModalData(att)}
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
+                              <FileIcon type={att.type} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <span className="block truncate text-sm text-zinc-700 dark:text-zinc-300">{att.name}</span>
+                              <span className="text-xs text-zinc-400">{(att.size / 1024 / 1024).toFixed(1)} MB{att.type === "pdf" && att.pages && ` · ${att.pages} pág.`}</span>
+                            </div>
+                          </div>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); removeAttachment(att.id); }}
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:text-red-500 ${focusRing}`}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </ScrollArea>
+              )}
+            </Panel>
+          )}
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
+  </div>
   );
 }

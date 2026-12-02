@@ -121,6 +121,12 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
   const scheduledIdsRef = useRef<number[]>([]);
   const autoPlayTriggeredRef = useRef(false);
 
+  // FIX #1: reloj propio basado en Tone.now() (reloj de pared), no en Transport.seconds,
+  // que se congela cuando el contexto queda suspendido (p. ej. autoplay sin gesto).
+  const clockRef = useRef({ from: 0, t0: 0 });
+
+  const now = () => clockRef.current.from + (Tone.now() - clockRef.current.t0);
+
   useEffect(() => {
     let cancelled = false;
     const loadMidi = async () => {
@@ -148,19 +154,17 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
     }
   }, [autoPlay, isLoaded]);
 
-  // CORRECCIÓN: Bucle de animación robusto e independiente
+  // Bucle de animación: lee el reloj propio en cada frame
   useEffect(() => {
-    let animationFrameId: number;
-    const update = () => {
-      if (isPlaying) {
-        setCurrentTime(startFromRef.current + Tone.Transport.seconds);
-        animationFrameId = requestAnimationFrame(update);
-      }
+    if (!isPlaying) return;
+    let raf: number;
+    const tick = () => {
+      if (!midiDataRef.current) return;
+      setCurrentTime(Math.min(midiDataRef.current.duration, now()));
+      raf = requestAnimationFrame(tick);
     };
-    if (isPlaying) {
-      animationFrameId = requestAnimationFrame(update);
-    }
-    return () => cancelAnimationFrame(animationFrameId);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   }, [isPlaying]);
 
   const cleanup = () => {
@@ -197,6 +201,7 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
       const endId = Tone.Transport.schedule(() => {
         setIsPlaying(false);
         startFromRef.current = 0;
+        clockRef.current = { from: 0, t0: Tone.now() };
         setCurrentTime(0);
         Tone.Transport.stop();
         Tone.Transport.position = 0;
@@ -207,7 +212,8 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
 
   const handlePlay = async () => {
     if (!midiDataRef.current) return;
-    await Tone.start();
+    await Tone.start(); // garantiza que el contexto está corriendo
+    if (Tone.getContext().state !== "running") await Tone.getContext().resume();
     if (!synthRef.current) {
       synthRef.current = new Tone.PolySynth(Tone.Synth).toDestination();
       synthRef.current.volume.value = -8;
@@ -216,8 +222,9 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
     Tone.Transport.stop();
     Tone.Transport.cancel();
     Tone.Transport.position = 0;
-    
+
     scheduleNotesFrom(fromTime);
+    clockRef.current = { from: fromTime, t0: Tone.now() };
     Tone.Transport.start();
     setIsPlaying(true);
   };
@@ -225,7 +232,7 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
   const handlePause = () => {
     if (!isPlaying) return;
     Tone.Transport.pause();
-    startFromRef.current = startFromRef.current + Tone.Transport.seconds;
+    startFromRef.current = now(); // FIX: mismo reloj de pared
     setIsPlaying(false);
   };
 
@@ -233,6 +240,7 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
     cleanup();
     setIsPlaying(false);
     startFromRef.current = 0;
+    clockRef.current = { from: 0, t0: Tone.now() };
     setCurrentTime(0);
   };
 
@@ -253,6 +261,7 @@ function MidiPlayer({ url, autoPlay = false }: { url: string; autoPlay?: boolean
       Tone.Transport.cancel();
       Tone.Transport.position = 0;
       scheduleNotesFrom(newTime);
+      clockRef.current = { from: newTime, t0: Tone.now() };
       Tone.Transport.start();
     } else {
       startFromRef.current = newTime;

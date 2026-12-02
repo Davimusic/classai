@@ -47,8 +47,8 @@ TRANSCRIPCIÓN:
 ${transcript}`;
 
     const models = [
-      process.env.GEMINI_MODEL || "gemini-2.5-flash",
-      process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite",
+      process.env.GEMINI_MODEL || "gemini-1.5-flash",
+      process.env.GEMINI_FALLBACK_MODEL || "gemini-1.5-flash-lite",
     ];
 
     const buildBody = (model: string) => ({
