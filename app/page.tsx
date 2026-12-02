@@ -1057,7 +1057,7 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
         const hist = sessionHistory.some(h => h.type === histItem.type && h.title === histItem.title)
           ? sessionHistory.map(h => (h.type === histItem.type && h.title === histItem.title) ? histItem : h)
           : [...sessionHistory, histItem];
-        setSessionHistory(hist); setHistoryFilter("markers");
+        setSessionHistory(hist); setHistoryFilter("markers"); setOpenPanel("history");
         if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
           try {
             await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, hist, newMarkers);
@@ -1567,7 +1567,10 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     <main className="mx-auto w-full max-w-7xl px-4 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6 sm:pt-8 lg:px-8">
       <header className="mb-6 flex items-center justify-between">
         <div className="flex items-center gap-4">
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
+          <div className="flex items-center gap-3">
+            <img src="/icon.svg" alt="Nexus" className="h-8 w-8 text-violet-600 dark:text-violet-400" />
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
+          </div>
           {audioUrl && (
             <button onClick={handleNewSession} className={`inline-flex h-9 items-center gap-2 rounded-full border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Nueva sesión">
               <RefreshIcon size={14} /> Nueva Sesión
