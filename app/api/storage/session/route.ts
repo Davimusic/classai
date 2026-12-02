@@ -132,7 +132,6 @@ export async function POST(req: NextRequest) {
     
     const tags = Array.isArray(b.tags) ? b.tags.map((t: string) => String(t).trim()).filter((t: string) => t.length > 0) : [];
     
-    // VALIDACIÓN Y SANITIZACIÓN ESTRICTA DE ADJUNTOS
     const attachments = (Array.isArray(b.attachments) ? b.attachments : [])
       .slice(0, 30)
       .map((a: any) => ({
@@ -140,19 +139,28 @@ export async function POST(req: NextRequest) {
         name: String(a.name || "").slice(0, 200),
         type: ["pdf", "audio", "video", "midi"].includes(a.type) ? a.type : "audio",
         size: Number(a.size) || 0,
-        // Solo aceptar b2Key si pertenece a esta sesión (previene inyección)
         b2Key: typeof a.b2Key === "string" && a.b2Key.startsWith(prefix) ? a.b2Key : undefined,
         text: typeof a.text === "string" ? a.text.slice(0, 500000) : undefined,
         pages: Number(a.pages) || undefined,
       }));
 
-    // VALIDACIÓN DE HISTORIAL (máximo 200 entradas)
+    const markers = (Array.isArray(b.markers) ? b.markers : [])
+      .slice(0, 100)
+      .map((m: any) => ({
+        id: Number(m.id) || 0,
+        start: Number(m.start) || 0,
+        end: Number(m.end) || 0,
+        title: String(m.title || "").slice(0, 200),
+        summary: String(m.summary || "").slice(0, 1000),
+      }));
+
+    // CORRECCIÓN: Se agregó "markers" a la lista blanca
     const history = (Array.isArray(b.history) ? b.history : [])
       .slice(-200)
       .map((h: any) => ({
         id: String(h.id || "").slice(0, 40),
         timestamp: String(h.timestamp || new Date().toISOString()),
-        type: ["qa", "task", "note"].includes(h.type) ? h.type : "note",
+        type: ["qa", "task", "note", "system_update", "quiz", "markers"].includes(h.type) ? h.type : "note",
         title: String(h.title || "").slice(0, 200),
         content: String(h.content || "").slice(0, 10000),
       }));
@@ -180,6 +188,7 @@ export async function POST(req: NextRequest) {
       tags,
       attachments,
       history,
+      markers,
     };
 
     const info = { 
@@ -188,6 +197,7 @@ export async function POST(req: NextRequest) {
       createdAt, 
       duration, 
       hasTranscript: transcription.length > 0,
+      hasMarkers: markers.length > 0,
       tags,
       attachmentCount: attachments.length,
       historyCount: history.length,
@@ -218,14 +228,12 @@ export async function GET(req: NextRequest) {
     const obj = await s3.send(new GetObjectCommand({ Bucket: bucket(), Key: `${prefix}data.json` }));
     const data = JSON.parse(await (obj.Body as any).transformToString());
 
-    // Firmar URL del audio principal
     const audioUrl = await getSignedUrl(
       s3,
       new GetObjectCommand({ Bucket: bucket(), Key: data.audioKey }),
       { expiresIn: 3600 }
     );
 
-    // Firmar URLs de los adjuntos que tengan b2Key (para que el frontend pueda reproducirlos/descargarlos)
     const attachmentsWithUrls = await Promise.all(
       (data.attachments || []).map(async (att: any) => {
         if (att.b2Key) {
@@ -240,7 +248,7 @@ export async function GET(req: NextRequest) {
             return { ...att, url: null };
           }
         }
-        return att; // PDFs o archivos sin b2Key se quedan igual
+        return att;
       })
     );
 
@@ -265,8 +273,6 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const s3 = getS3();
-    // Al usar el prefijo de la sesión, esto borrará audio, data.json, info.json y TODOS los adjuntos 
-    // porque ahora todos se guardan bajo sessions/{id}/
     const list = await s3.send(new ListObjectsV2Command({ Bucket: bucket(), Prefix: prefixFor(id) }));
     await Promise.all(
       (list.Contents ?? [])
