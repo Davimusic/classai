@@ -45,10 +45,74 @@ type SessionDraft = {
   markers: Marker[]; draftName: string; draftTags: string;
 };
 
+
+
 // ═══════════════════════════════════════════════════════════════════════════
 // CONSTANTES Y HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
-const MAX_SECONDS = 7200; const MAX_UPLOAD_SECONDS = 7500; const WARN_REMAINING = 20 * 60;
+const MAX_UPLOAD_SECONDS = 7500;
+const SAFETY_MARGIN = 30 * 60; // 30 min de margen de seguridad
+const WARN_THRESHOLDS = [30, 15, 5]; // minutos antes del límite para alertar
+const MIN_EFFECTIVE_TIME = 10 * 60; // mínimo 10 min para que tenga sentido grabar
+
+// ═══════════════════════════════════════════════════════════════════════════
+// DETECCIÓN DE CAPACIDAD DEL DISPOSITIVO
+// Consumo aprox: ~125 MB por hora de audio procesado (Int16Array mono 16kHz)
+// ═══════════════════════════════════════════════════════════════════════════
+const getMaxRecordingTime = (): number => {
+  if (typeof window === 'undefined') return 3 * 3600;
+  
+  const ua = navigator.userAgent.toLowerCase();
+  const isMobile = /android|iphone|ipad|ipod/.test(ua);
+  const isIOS = /iphone|ipad|ipod/.test(ua);
+  const deviceMemory = (navigator as any).deviceMemory; // GB de RAM (solo Chrome/Edge)
+  const cores = navigator.hardwareConcurrency || 2;
+  
+  // Escritorio: 3 horas (conservador, aunque podrían más)
+  if (!isMobile) return 3 * 3600;
+  
+  // iOS: no expone deviceMemory, estimar por cores
+  if (isIOS) {
+    if (cores >= 6) return 2 * 3600;     // iPhone reciente (13, 14, 15)
+    if (cores >= 4) return 90 * 60;      // iPhone medio (11, 12, SE 2)
+    return 75 * 60;                       // iPhone antiguo
+  }
+  
+  // Android: basado en deviceMemory
+  if (deviceMemory !== undefined) {
+    if (deviceMemory <= 2) return 45 * 60;   // gama baja (2 GB RAM)
+    if (deviceMemory <= 4) return 75 * 60;   // gama media-baja
+    if (deviceMemory <= 6) return 105 * 60;  // gama media
+    return 2 * 3600;                          // gama alta (8+ GB)
+  }
+  
+  // Fallback Android sin deviceMemory (Firefox, navegadores antiguos)
+  return 60 * 60;
+};
+
+const MAX_RECORDING_TIME = getMaxRecordingTime();
+const MAX_SECONDS = Math.max(MIN_EFFECTIVE_TIME, MAX_RECORDING_TIME - SAFETY_MARGIN);
+
+
+// Helper para mostrar el límite en formato legible
+const formatDuration = (seconds: number): string => {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (h > 0 && m > 0) return `${h}h ${m}min`;
+  if (h > 0) return `${h} hora${h > 1 ? 's' : ''}`;
+  return `${m} min`;
+};
+
+if (typeof window !== 'undefined' && process.env.NODE_ENV === 'development') {
+  console.log(`[Nexus] Dispositivo detectado:`);
+  console.log(`  - Máximo teórico: ${formatDuration(MAX_RECORDING_TIME)}`);
+  console.log(`  - Límite seguro: ${formatDuration(MAX_SECONDS)}`);
+  console.log(`  - deviceMemory: ${(navigator as any).deviceMemory || 'no disponible'} GB`);
+  console.log(`  - cores: ${navigator.hardwareConcurrency || 'desconocido'}`);
+}
+
+
+
 const CHUNK_SECONDS = 120; const PEAK_STEP = 0.2; const LETTERS = ["A", "B", "C", "D"];
 const DRAFT_KEY = "nexus-draft";
 
@@ -307,6 +371,8 @@ function Panel({
   );
 }
 
+
+
 function HomeInner() {
   const modal = useModal();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -443,6 +509,7 @@ function HomeInner() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const startTimeRef = useRef(0);
   const wakeRef = useRef<any>(null);
+  const shownWarningsRef = useRef<Set<number>>(new Set());
   const targetEndTimeRef = useRef<number | null>(null);
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -454,7 +521,69 @@ function HomeInner() {
 
   const hasUnsavedWork =
     !!audioBlob || !!transcription || sessionHistory.length > 0 ||
-    markers.length > 0 || attachments.length > 0;
+    markers.length > 0 || attachments.length > 0 ||
+    parsedCitations.length > 0 || quiz.length > 0;
+
+    const confirmExitIfNeeded = async (): Promise<boolean> => {
+    // Caso urgente: archivos subiendo
+    if (readingFiles) {
+      const ok = await modal.confirm({
+        title: "Archivos subiendo",
+        message: "Hay archivos subiendo a la nube. Si sales ahora, se interrumpirá la subida y se perderán. ¿Continuar de todos modos?",
+        confirmText: "Sí, interrumpir",
+        variant: "danger"
+      });
+      return ok;
+    }
+    
+    // Caso urgente: análisis en curso
+    if (isProcessing) {
+      const ok = await modal.confirm({
+        title: "Análisis en curso",
+        message: "La IA está procesando tu solicitud. Si sales ahora, se perderá la respuesta. ¿Continuar?",
+        confirmText: "Sí, cancelar análisis",
+        variant: "danger"
+      });
+      return ok;
+    }
+    
+    // Caso urgente: guardando en la nube
+    if (saveStatus === "saving") {
+      const ok = await modal.confirm({
+        title: "Guardando archivos",
+        message: "Hay archivos subiendo a la nube. Si sales ahora, se perderán. ¿Continuar?",
+        confirmText: "Sí, salir",
+        variant: "warning"
+      });
+      return ok;
+    }
+    
+    // Caso normal: trabajo sin guardar
+    if (hasUnsavedWork && saveStatus !== "saved") {
+      const items: string[] = [];
+      if (audioBlob) items.push("audio sin guardar");
+      if (transcription) items.push("transcripción");
+      if (parsedCitations.length > 0) items.push("respuesta de IA sin guardar");
+      if (quiz.length > 0) items.push("quiz en progreso");
+      if (sessionHistory.length > 0) items.push("historial local");
+      if (markers.length > 0) items.push("marcadores");
+      if (attachments.length > 0) items.push("archivos de apoyo");
+      
+      const message = items.length > 0
+        ? `Tienes ${items.join(", ")} sin guardar en la nube. Si sales, se perderán definitivamente.`
+        : "Tienes cambios sin guardar. Si sales, se perderán.";
+      
+      const ok = await modal.confirm({
+        title: "¿Descartar sesión actual?",
+        message,
+        confirmText: "Sí, descartar todo",
+        variant: "danger"
+      });
+      return ok;
+    }
+    
+    return true;
+  };
 
   // ═════════════════════════════════════════════════════════════════════════
   // EFECTOS GENERALES
@@ -473,11 +602,11 @@ function HomeInner() {
 
   // FIX #8: advertir al cerrar la pestaña con trabajo sin guardar (diálogo nativo)
   useEffect(() => {
-    const need = isRecording || isProcessing || preparing || saveStatus === "saving" || (hasUnsavedWork && saveStatus !== "saved");
-    if (!need) return;
-    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
-    window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
-  }, [isRecording, isProcessing, preparing, saveStatus, hasUnsavedWork]);
+const need = isRecording || isProcessing || preparing || readingFiles || saveStatus === "saving" || (hasUnsavedWork && saveStatus !== "saved");
+if (!need) return;
+const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
+}, [isRecording, isProcessing, preparing, readingFiles, saveStatus, hasUnsavedWork]);
 
   // FIX #8: red de seguridad — ofrecer recuperar el borrador local al entrar
   useEffect(() => {
@@ -538,6 +667,25 @@ function HomeInner() {
   }, [audioUrl]);
 
   useEffect(() => { const el = promptRef.current; if (!el) return; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 160) + "px"; }, [customPrompt, mode]);
+
+  // Alertas progresivas al acercarse al límite seguro de grabación
+  useEffect(() => {
+    if (!isRecording) return;
+    const remaining = MAX_SECONDS - recordingTime;
+    if (remaining < 0) return;
+    
+    for (const threshold of WARN_THRESHOLDS) {
+      const thresholdSec = threshold * 60;
+      // Disparar cuando estamos en la ventana de 2 segundos del umbral
+      if (remaining <= thresholdSec && remaining > thresholdSec - 2 && !shownWarningsRef.current.has(threshold)) {
+        shownWarningsRef.current.add(threshold);
+        setToast({ 
+          message: `⚠️ Quedan ${threshold} min antes del límite seguro de grabación`, 
+          type: 'warning' 
+        });
+      }
+    }
+  }, [isRecording, recordingTime]);
 
   // ═════════════════════════════════════════════════════════════════════════
   // PDF: EXTRACCIÓN DE TEXTO
@@ -706,7 +854,9 @@ function HomeInner() {
   };
 
   const openSession = async (id: string) => {
-    if (openingId) return; resetRecording(); setOpeningId(id);
+    if (openingId) return;
+    if (!await confirmExitIfNeeded()) return;
+    resetRecording(); setOpeningId(id);
     try {
       const r = await fetch(`/api/storage/session?id=${encodeURIComponent(id)}`, { cache: "no-store" });
       const d = await r.json().catch(() => ({}));
@@ -794,13 +944,7 @@ function HomeInner() {
 
   // FIX #8: salir consciente de la consecuencia (modal propio en navegación interna)
   const handleNewSession = async () => {
-    if (saveStatus === "saving") {
-      const ok = await modal.confirm({ title: "Guardando archivos", message: "Hay archivos subiendo a la nube. Si sales ahora, se perderán. ¿Continuar?", confirmText: "Sí, salir", variant: "warning" });
-      if (!ok) return;
-    } else if (saveStatus !== "saved" && hasUnsavedWork) {
-      const ok = await modal.confirm({ title: "¿Descartar sesión actual?", message: "Tienes cambios sin guardar en la nube (transcripción, notas, temas o archivos). Si sales, se perderán definitivamente.", confirmText: "Sí, descartar todo", variant: "danger" });
-      if (!ok) return;
-    }
+    if (!await confirmExitIfNeeded()) return;
     resetRecording();
   };
 
@@ -818,6 +962,7 @@ function HomeInner() {
     setSessionHistory([]); setOpeningId(""); setAttachmentModalData(null); setPdfCitationModalData(null); setParsedCitations([]);
     setPdfView("fragment"); setQuickSaving(false); lastTopicsRef.current = []; setMarksSavedId(null); setSavingMarks(false); lastMarksQueryRef.current = "";
     setOpenPanel(null); setExpandedId(null);
+    shownWarningsRef.current.clear();
     try { localStorage.removeItem(DRAFT_KEY); } catch {}
   };
 
@@ -1265,7 +1410,14 @@ function HomeInner() {
   if (!online) notices.push({ level: "error", text: "Sin conexión." });
   if (micLost) notices.push({ level: "error", text: "El micrófono se desconectó." });
   if (isRecording) notices.push({ level: "info", text: "No cierres esta pestaña mientras grabas." });
-  if (isRecording && MAX_SECONDS - recordingTime <= WARN_REMAINING) notices.push({ level: "warn", text: `Quedan ${Math.max(1, Math.ceil((MAX_SECONDS - recordingTime) / 60))} min.` });
+  if (isRecording) {
+    const remaining = MAX_SECONDS - recordingTime;
+    if (remaining <= 5 * 60 && remaining > 0) {
+      notices.push({ level: "error", text: `⚠️ CRÍTICO: ${Math.max(1, Math.ceil(remaining / 60))} min restantes. La grabación se detendrá automáticamente.` });
+    } else if (remaining <= 15 * 60 && remaining > 0) {
+      notices.push({ level: "warn", text: `Quedan ${Math.ceil(remaining / 60)} min antes del límite seguro.` });
+    }
+  }
   if (isRecording && batteryLow) notices.push({ level: "warn", text: "Batería baja." });
   if (online && health && !health.groq) notices.push({ level: "warn", text: "La transcripción no responde." });
   if (online && health && !health.gemini) notices.push({ level: "warn", text: "La IA no responde." });
@@ -1454,10 +1606,10 @@ function HomeInner() {
                 </div>
                 <div className="space-y-1 text-center">
                   <p className="text-base font-medium">Grabar nueva sesión</p>
-                  <p className="text-sm text-zinc-500">Hasta 2 horas de audio</p>
+                  <p className="text-sm text-zinc-500">Hasta {formatDuration(MAX_SECONDS)} de audio</p>
                 </div>
                 <button onClick={() => audioInputRef.current?.click()} className={`inline-flex h-11 items-center gap-2 rounded-full border border-zinc-200 px-5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 ${focusRing}`}><UploadIcon /> Subir audio principal</button>
-                <input ref={audioInputRef} type="file" accept="audio/*" hidden onChange={handleAudioUpload} />
+                <input ref={audioInputRef} type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac" hidden onChange={handleAudioUpload} />
               </div>
             )}
             {!isRecording && audioUrl && (
@@ -1477,7 +1629,7 @@ function HomeInner() {
                       {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
                       {saveStatus === "error" && (<button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>Reintentar</button>)}
                     </span>
-                    {saveStatus !== "saved" && (<button onClick={resetRecording} className={linkBtn}>Empezar de nuevo</button>)}
+                    {saveStatus !== "saved" && (<button onClick={async () => { if (await confirmExitIfNeeded()) resetRecording(); }} className={linkBtn}>Empezar de nuevo</button>)}
                   </div>
                 </div>
                 <audio ref={audioRef} src={audioUrl} hidden onLoadedMetadata={onLoadedMetadata} onTimeUpdate={onTimeUpdate} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={() => setIsPlaying(false)} />
