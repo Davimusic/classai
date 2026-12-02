@@ -18,6 +18,7 @@ type QuizQ = { question: string; options: string[]; correct: number; explanation
 type Attachment = {
   id: string; name: string; type: "pdf" | "audio" | "video" | "midi";
   size: number; localUrl?: string; b2Key?: string; url?: string; text?: string; pages?: number;
+  transcription?: string; segments?: Segment[]; audioDuration?: number;
 };
 
 type SessionHistoryItem = {
@@ -373,6 +374,8 @@ function Panel({
 
 
 
+
+
 function HomeInner() {
   const modal = useModal();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -691,15 +694,34 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   // PDF: EXTRACCIÓN DE TEXTO
   // ═════════════════════════════════════════════════════════════════════════
   const extractPdfText = async (file: File) => {
-    const pdfjs = await import("pdfjs-dist"); pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-    const data = new Uint8Array(await file.arrayBuffer()); const pdf = await pdfjs.getDocument({ data }).promise;
-    let text = "";
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i); const content = await page.getTextContent();
-      const pageText = content.items.map((it: any) => ("str" in it ? it.str : "")).join(" ");
-      text += `\n[Página ${i}]\n${pageText}`;
+      const pdfjs = await import("pdfjs-dist"); pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      const data = new Uint8Array(await file.arrayBuffer()); const pdf = await pdfjs.getDocument({ data }).promise;
+      let text = "";
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i); const content = await page.getTextContent();
+        const pageText = content.items.map((it: any) => ("str" in it ? it.str : "")).join(" ");
+        text += `\n[Página ${i}]\n${pageText}`;
+      }
+      return { text: text.trim(), pages: pdf.numPages };
+    };
+
+  const extractAudioFromVideo = async (videoFile: File): Promise<{ samples: Int16Array; rate: number; duration: number }> => {
+  const arrayBuffer = await videoFile.arrayBuffer();
+  const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+  const ctx = new Ctx({ sampleRate: 16000 });
+  try {
+    const audio = await ctx.decodeAudioData(arrayBuffer);
+    const n = audio.length, chans = audio.numberOfChannels;
+    const data: Float32Array[] = [];
+    for (let c = 0; c < chans; c++) data.push(audio.getChannelData(c));
+    const out = new Int16Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = 0; for (let c = 0; c < chans; c++) s += data[c][i];
+      s /= chans; s = Math.max(-1, Math.min(1, s));
+      out[i] = s < 0 ? s * 32768 : s * 32767;
     }
-    return { text: text.trim(), pages: pdf.numPages };
+    return { samples: out, rate: audio.sampleRate, duration: audio.duration };
+  } finally { ctx.close(); }
   };
 
   const [openPanel, setOpenPanel] = useState<"tools" | "transcript" | "history" | "files" | null>(null);
@@ -715,48 +737,122 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   setExpandedId((cur) => (cur === id ? null : id));
 
   const handleSupportingFilesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (supportingFilesRef.current) supportingFilesRef.current.value = "";
-    if (files.length === 0) return;
-    setReadingFiles(true);
-    const newAttachments: Attachment[] = []; const pairs: { file: File; att: Attachment }[] = [];
-    for (const file of files) {
-      const id = Math.random().toString(36).slice(2, 9); let att: Attachment;
-      if (file.type === "application/pdf") {
-        try {
-          const { text, pages } = await extractPdfText(file);
-          if (text.replace(/\[Página \d+\]/g, "").trim().length < 50) { await modal.alert({ title: "PDF no legible", message: `"${file.name}" parece escaneado.`, variant: "warning" }); continue; }
-          att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl: URL.createObjectURL(file) };
-        } catch { await modal.alert({ title: "Error", message: `No se pudo leer "${file.name}".`, variant: "danger" }); continue; }
-      } else if (file.type.startsWith("audio/") || file.type.startsWith("video/") || file.name.endsWith(".mid") || file.name.endsWith(".midi")) {
-        att = { id, name: file.name, type: file.name.endsWith(".mid") || file.name.endsWith(".midi") ? "midi" : (file.type.startsWith("audio/") ? "audio" : "video"), size: file.size, localUrl: URL.createObjectURL(file) };
-      } else { await modal.alert({ title: "Tipo no soportado", message: file.name, variant: "warning" }); continue; }
-      newAttachments.push(att); pairs.push({ file, att });
-    }
-    const baseIndex = attachments.length; const merged0 = [...attachments, ...newAttachments];
-    setAttachments(merged0); setReadingFiles(false);
-
-    if (saveStatus === "saved" && sessionIdRef.current && pairs.length > 0) {
-      setSaveStatus("saving"); setSaveWarning(""); setSaveProgress("Actualizando sesión...");
+  const files = Array.from(e.target.files || []);
+  if (supportingFilesRef.current) supportingFilesRef.current.value = "";
+  if (files.length === 0) return;
+  setReadingFiles(true);
+  const newAttachments: Attachment[] = []; const pairs: { file: File; att: Attachment }[] = [];
+  
+  for (const file of files) {
+    const id = Math.random().toString(36).slice(2, 9); let att: Attachment;
+    
+    if (file.type === "application/pdf") {
       try {
-        const keys = new Map<string, string>(); const failed: string[] = [];
-        for (let i = 0; i < pairs.length; i++) {
-          try { const b2Key = await uploadSupportingFile(pairs[i].att, sessionIdRef.current, baseIndex + i, pairs[i].file); keys.set(pairs[i].att.id, b2Key); }
-          catch { failed.push(pairs[i].att.name); }
+        const { text, pages } = await extractPdfText(file);
+        if (text.replace(/\[Página \d+\]/g, "").trim().length < 50) { 
+          await modal.alert({ title: "PDF no legible", message: `"${file.name}" parece escaneado.`, variant: "warning" }); 
+          continue; 
         }
-        const merged = merged0.map(a => keys.has(a.id) ? { ...a, b2Key: keys.get(a.id), localUrl: a.localUrl } : a);
-        const okNames = pairs.filter(p => keys.has(p.att.id) || p.att.type === "pdf").map(p => p.att.name);
-        let hist = sessionHistory;
-        if (okNames.length > 0) hist = [...sessionHistory, sysEvent("Archivos agregados", `Se añadieron: ${okNames.join(", ")}`)];
-        const tags = draftTags.split(",").map(t => t.trim()).filter(Boolean);
-        await saveSession(tags, merged.filter(a => a.b2Key || a.type === "pdf"), hist, markers);
-        setAttachments(merged); setSessionHistory(hist);
-        if (failed.length) setSaveWarning(`No se pudo subir: ${failed.join(", ")}`);
-        else setToast({ message: `✅ ${okNames.length} archivo(s) guardado(s)`, type: 'success' });
-        setSaveStatus("saved"); refreshSessions();
-      } catch (err) { setSaveStatus("error"); showError("No se pudieron guardar los archivos", err); }
-      finally { setSaveProgress(""); }
-    } else if (pairs.length > 0) { setToast({ message: `📎 ${pairs.length} archivo(s) añadido(s) localmente`, type: 'info' }); }
+        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl: URL.createObjectURL(file) };
+      } catch { 
+        await modal.alert({ title: "Error", message: `No se pudo leer "${file.name}".`, variant: "danger" }); 
+        continue; 
+      }
+    } else if (file.type.startsWith("video/")) {
+      try {
+        setProcessStatus(`Extrayendo audio de ${file.name}...`);
+        const { samples, rate, duration } = await extractAudioFromVideo(file);
+        
+        setProcessStatus(`Transcribiendo ${file.name}...`);
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, (done, total, label) => {
+          setProcessStatus(`${file.name}: ${label}`);
+        });
+        
+        att = {
+          id, name: file.name, type: "video", size: file.size,
+          localUrl: URL.createObjectURL(file),
+          transcription: text,
+          segments: segments,
+          audioDuration: duration
+        };
+        setToast({ message: `✅ Video transcrito: ${file.name}`, type: 'success' });
+      } catch (err) {
+        await modal.alert({ 
+          title: "Error al procesar video", 
+          message: `No se pudo transcribir "${file.name}". ${err instanceof Error ? err.message : ""}`, 
+          variant: "danger" 
+        });
+        continue;
+      }
+    } else if (file.type.startsWith("audio/")) {
+      try {
+        setProcessStatus(`Transcribiendo ${file.name}...`);
+        const { samples, rate } = await decodeToMono(file);
+        const duration = samples.length / rate;
+        
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, (done, total, label) => {
+          setProcessStatus(`${file.name}: ${label}`);
+        });
+        
+        att = {
+          id, name: file.name, type: "audio", size: file.size,
+          localUrl: URL.createObjectURL(file),
+          transcription: text,
+          segments: segments,
+          audioDuration: duration
+        };
+        setToast({ message: `✅ Audio transcrito: ${file.name}`, type: 'success' });
+      } catch (err) {
+        await modal.alert({ 
+          title: "Error al procesar audio", 
+          message: `No se pudo transcribir "${file.name}". ${err instanceof Error ? err.message : ""}`, 
+          variant: "danger" 
+        });
+        continue;
+      }
+    } else if (file.name.endsWith(".mid") || file.name.endsWith(".midi")) {
+      att = { id, name: file.name, type: "midi", size: file.size, localUrl: URL.createObjectURL(file) };
+    } else { 
+      await modal.alert({ title: "Tipo no soportado", message: file.name, variant: "warning" }); 
+      continue; 
+    }
+    
+    newAttachments.push(att); 
+    pairs.push({ file, att });
+  }
+  
+  const baseIndex = attachments.length; 
+  const merged0 = [...attachments, ...newAttachments];
+  setAttachments(merged0); 
+  setReadingFiles(false);
+  setProcessStatus("");
+
+  if (saveStatus === "saved" && sessionIdRef.current && pairs.length > 0) {
+    setSaveStatus("saving"); setSaveWarning(""); setSaveProgress("Actualizando sesión...");
+    try {
+      const keys = new Map<string, string>(); const failed: string[] = [];
+      for (let i = 0; i < pairs.length; i++) {
+        try { 
+          const b2Key = await uploadSupportingFile(pairs[i].att, sessionIdRef.current, baseIndex + i, pairs[i].file); 
+          keys.set(pairs[i].att.id, b2Key); 
+        } catch { failed.push(pairs[i].att.name); }
+      }
+      const merged = merged0.map(a => keys.has(a.id) ? { ...a, b2Key: keys.get(a.id), localUrl: a.localUrl } : a);
+      const okNames = pairs.filter(p => keys.has(p.att.id) || p.att.type === "pdf").map(p => p.att.name);
+      let hist = sessionHistory;
+      if (okNames.length > 0) hist = [...sessionHistory, sysEvent("Archivos agregados", `Se añadieron: ${okNames.join(", ")}`)];
+      const tags = draftTags.split(",").map(t => t.trim()).filter(Boolean);
+      await saveSession(tags, merged.filter(a => a.b2Key || a.type === "pdf"), hist, markers);
+      setAttachments(merged); setSessionHistory(hist);
+      if (failed.length) setSaveWarning(`No se pudo subir: ${failed.join(", ")}`);
+      else setToast({ message: `✅ ${okNames.length} archivo(s) guardado(s)`, type: 'success' });
+      setSaveStatus("saved"); refreshSessions();
+    } catch (err) { 
+      setSaveStatus("error"); showError("No se pudieron guardar los archivos", err); 
+    } finally { setSaveProgress(""); }
+  } else if (pairs.length > 0) { 
+    setToast({ message: `📎 ${pairs.length} archivo(s) añadido(s) localmente`, type: 'info' }); 
+  }
   };
 
   const removeAttachment = async (id: string) => {
@@ -1009,6 +1105,65 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     throw new Error(lastMsg);
   };
 
+  const transcribeAttachmentChunks = async (
+  samples: Int16Array, 
+  rate: number, 
+  onProgress: (done: number, total: number, label: string) => void
+): Promise<{ text: string; segments: Segment[] }> => {
+  const peaks = computePeaks(samples, rate);
+  const duration = samples.length / rate;
+  const plan = planChunks(peaks, duration);
+  const results: (ChunkResult | null)[] = new Array(plan.length).fill(null);
+  let done = 0;
+  onProgress(0, plan.length, "Preparando...");
+  
+  const transcribeOne = async (idx: number): Promise<ChunkResult> => {
+    const [a, b] = plan[idx];
+    const from = Math.floor(a * rate), to = Math.min(Math.floor(b * rate), samples.length);
+    const blob = wavBlob(samples, rate, from, to);
+    let lastMsg = "El servicio no responde.";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!navigator.onLine) {
+        onProgress(done, plan.length, "Sin internet...");
+        while (!navigator.onLine) await sleep(1500);
+      }
+      let res: Response;
+      try {
+        const fd = new FormData();
+        fd.append("file", blob, `parte-${idx + 1}.wav`);
+        res = await fetch("/api/transcribe", { method: "POST", body: fd });
+      } catch { lastMsg = "Se perdió la conexión."; await sleep(2000 * (attempt + 1)); continue; }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { text: data.text || "", segments: (data.segments || []).map((s: Segment) => ({ start: s.start + a, end: s.end + a, text: s.text })) };
+      if (res.status === 429) { lastMsg = "Límite alcanzado."; await waitWithStatus(Math.min(60, (data.retryAfter || 15) + 1), "Reanudando en"); continue; }
+      if (res.status >= 500) { lastMsg = data.error || "Problema en el servicio."; await sleep(2000 * (attempt + 1)); continue; }
+      if (res.status === 401) throw new Error("Clave no válida.");
+      throw new Error(data.error || `Error ${res.status}`);
+    }
+    throw new Error(lastMsg);
+  };
+  
+  const worker = async () => {
+    while (done < plan.length) {
+      const idx = done;
+      try {
+        results[idx] = await transcribeOne(idx);
+        done++;
+        onProgress(done, plan.length, `Transcribiendo parte ${done} de ${plan.length}`);
+      } catch (err) {
+        throw err;
+      }
+    }
+  };
+  
+  await Promise.all([worker(), worker()]);
+  
+  const all = results.filter(r => r !== null) as ChunkResult[];
+  const fullText = all.map(r => r.text.trim()).filter(Boolean).join(" ");
+  const allSegs = all.flatMap(r => r.segments);
+  return { text: fullText, segments: allSegs };
+  };
+
   const transcribeAudio = async () => {
     if (!samplesRef.current) return;
     const plan = planRef.current; if (resultsRef.current.length !== plan.length) resultsRef.current = new Array(plan.length).fill(null);
@@ -1134,6 +1289,7 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     while ((match = regex.exec(text)) !== null) {
       if (match.index > lastIndex) chunks.push({ type: 'text', content: text.slice(lastIndex, match.index) });
       const [, kind, id] = match; let isValid = false; let label = ""; let value: any = null; let fragment: { text: string; page: number; docName: string } | undefined;
+      
       if (kind === 'AUDIO') {
         const idx = parseInt(id.replace('S', ''), 10);
         if (currentSegments[idx]) { isValid = true; const seg = currentSegments[idx]; label = `🎧 Escuchar (${fmt(seg.start)})`; value = seg; }
@@ -1147,9 +1303,19 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
           const idx = parseInt(id.replace('P', ''), 10) - 1; const pdfs = currentAttachments.filter(a => a.type === 'pdf');
           if (pdfs[idx]) { isValid = true; label = `📄 Ver PDF (${pdfs[idx].name})`; value = pdfs[idx]; }
         }
-      } else if (kind === 'MIDI') { const att = currentAttachments.find(a => a.type === 'midi' && a.name === id); if (att) { isValid = true; label = `🎹 Reproducir (${att.name})`; value = att; } }
-      else if (kind === 'VIDEO') { const att = currentAttachments.find(a => a.type === 'video' && a.name === id); if (att) { isValid = true; label = `🎬 Ver video (${att.name})`; value = att; } }
-      else if (kind === 'ATT_AUDIO') { const att = currentAttachments.find(a => a.type === 'audio' && a.name === id); if (att) { isValid = true; label = `🔊 Escuchar (${att.name})`; value = att; } }
+      } else if (kind === 'MIDI') { 
+        const att = currentAttachments.find(a => a.type === 'midi' && a.name === id); 
+        if (att) { isValid = true; label = `🎹 Reproducir (${att.name})`; value = att; } 
+      } else if (kind === 'VIDEO') { 
+        const [fileName, segId] = id.split(':S'); 
+        const att = currentAttachments.find(a => a.type === 'video' && a.name === fileName); 
+        if (att) { isValid = true; label = `🎬 Ver video (${att.name})`; value = { att, segmentIndex: segId ? parseInt(segId, 10) : null }; } 
+      } else if (kind === 'ATT_AUDIO') { 
+        const [fileName, segId] = id.split(':S');
+        const att = currentAttachments.find(a => a.type === 'audio' && a.name === fileName); 
+        if (att) { isValid = true; label = `🔊 Escuchar (${att.name})`; value = { att, segmentIndex: segId ? parseInt(segId, 10) : null }; } 
+      }
+      
       if (isValid && value !== null) chunks.push({ type: 'citation', kind: kind.toLowerCase() as any, id, label, value, fragment });
       else chunks.push({ type: 'text', content: match[0] });
       lastIndex = regex.lastIndex;
@@ -1161,7 +1327,8 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   // Manejador unificado de citas
   const handleCitationClick = (chunk: ParsedChunk) => {
     if (chunk.type !== 'citation') return;
-    // FIX #3: citas AUDIO = segmentos de la grabación principal → reproducir aquí, NO abrir modal
+    
+    // FIX #3: citas AUDIO = segmentos de la grabación principal → reproducir aquí
     if (chunk.kind === 'audio') {
       const seg = chunk.value as Segment;
       const a = audioRef.current;
@@ -1172,10 +1339,23 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
       a.play().catch(() => {});
       return;
     }
+    
     if (chunk.kind === 'pdf' && chunk.fragment) {
       const allPdfCitations = parsedCitations.filter(c => c.type === 'citation' && c.kind === 'pdf' && c.fragment) as ParsedChunk[];
       setPdfView("fragment");
       setPdfCitationModalData({ fragment: chunk.fragment, allCitations: allPdfCitations });
+    } else if (chunk.kind === 'video' || chunk.kind === 'att_audio') {
+      const data = chunk.value as { att: Attachment; segmentIndex: number | null };
+        if (data && data.att) {
+          let seekTime = 0;
+          let endTime = 0;
+          if (data.segmentIndex !== null && data.att.segments && data.att.segments[data.segmentIndex]) {
+            const seg = data.att.segments[data.segmentIndex];
+            seekTime = seg.start;
+            endTime = seg.end;
+          }
+          setAttachmentModalData({ ...data.att, _seekTime: seekTime, _endTime: endTime } as any);
+        }
     } else {
       setAttachmentModalData(chunk.value as Attachment);
     }
@@ -1189,7 +1369,14 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     setIsProcessing(true); setProcessStatus("Pensando..."); setParsedCitations([]);
     try {
       const pdfTexts = attachments.filter(a => a.type === "pdf").map(a => ({ name: a.name, text: a.text || "" }));
-      const supportingFiles = attachments.filter(a => a.type === "audio" || a.type === "video" || a.type === "midi").map(a => ({ name: a.name, type: a.type as "audio" | "video" | "midi" }));
+      const supportingFiles = attachments
+      .filter(a => (a.type === "audio" || a.type === "video") && a.transcription)
+      .map(a => ({
+        name: a.name,
+        type: a.type as "audio" | "video",
+        transcription: a.transcription,
+        segments: a.segments
+      }));
       const response = await fetch("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: customPrompt.trim(), transcription, segments, documents: pdfTexts, supportingFiles }) });
       if (!response.ok || !response.body) { const data = await response.json().catch(() => ({})); throw new Error(data.error || "Error al analizar"); }
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let fullResponse = ""; let first = true;
@@ -1205,6 +1392,8 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
       showError("No pude analizar", err); // FIX #6
     } finally { setProcessStatus(""); setIsProcessing(false); }
   };
+
+  
 
   const generateQuiz = async () => {
     if (quizLoading || (!transcription && attachments.filter(a => a.type === "pdf").length === 0)) return;
@@ -1560,7 +1749,13 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
             <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{attachmentModalData.name}</h3>
             <button onClick={() => setAttachmentModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
           </div>
-          <AttachmentPreview attachment={attachmentModalData} autoPlay={true} />
+          {/* AQUÍ SE PASA EL startTime AL COMPONENTE */}
+          <AttachmentPreview 
+            attachment={attachmentModalData} 
+            autoPlay={true} 
+            startTime={(attachmentModalData as any)._seekTime || 0}
+            endTime={(attachmentModalData as any)._endTime || 0}
+          />
         </div>
       </div>
     )}
