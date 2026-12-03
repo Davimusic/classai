@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
     
     const tags = Array.isArray(b.tags) ? b.tags.map((t: string) => String(t).trim()).filter((t: string) => t.length > 0) : [];
     
-    const attachments = (Array.isArray(b.attachments) ? b.attachments : [])
+        const attachments = (Array.isArray(b.attachments) ? b.attachments : [])
       .slice(0, 30)
       .map((a: any) => ({
         id: String(a.id || "").slice(0, 40),
@@ -142,6 +142,14 @@ export async function POST(req: NextRequest) {
         b2Key: typeof a.b2Key === "string" && a.b2Key.startsWith(prefix) ? a.b2Key : undefined,
         text: typeof a.text === "string" ? a.text.slice(0, 500000) : undefined,
         pages: Number(a.pages) || undefined,
+        // ← NUEVOS CAMPOS PARA SOPORTAR TRANSCRIPCIÓN DE VIDEOS/AUDIOS
+        transcription: typeof a.transcription === "string" ? a.transcription.slice(0, 500000) : undefined,
+        segments: (Array.isArray(a.segments) ? a.segments : []).map((s: any) => ({
+          start: Number(s.start) || 0,
+          end: Number(s.end) || 0,
+          text: String(s.text || "").slice(0, 2000),
+        })),
+        audioDuration: Number(a.audioDuration) || undefined,
       }));
 
     const markers = (Array.isArray(b.markers) ? b.markers : [])

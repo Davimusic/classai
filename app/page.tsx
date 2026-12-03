@@ -1365,7 +1365,9 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   // IA / QUIZ / TTS / GUARDADOS RÁPIDOS
   // ═════════════════════════════════════════════════════════════════════════
   const analyzeWithAI = async () => {
-    if (!transcription && attachments.filter(a => a.type === "pdf").length === 0) return; if (!customPrompt.trim()) return;
+    const hasTranscribedAttachments = attachments.some(a => (a.type === "audio" || a.type === "video") && a.transcription);
+    if (!transcription && attachments.filter(a => a.type === "pdf").length === 0 && !hasTranscribedAttachments) return;
+    if (!customPrompt.trim()) return;
     setIsProcessing(true); setProcessStatus("Pensando..."); setParsedCitations([]);
     try {
       const pdfTexts = attachments.filter(a => a.type === "pdf").map(a => ({ name: a.name, text: a.text || "" }));
@@ -1396,8 +1398,9 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   
 
   const generateQuiz = async () => {
-    if (quizLoading || (!transcription && attachments.filter(a => a.type === "pdf").length === 0)) return;
-    const req = ++quizReqRef.current; setQuizLoading(true); setQuizError(""); setQuiz([]); setAnswers([]); setQIndex(0); stopPlayback();
+    const hasTranscribedAttachments = attachments.some(a => (a.type === "audio" || a.type === "video") && a.transcription);
+  if (quizLoading || (!transcription && attachments.filter(a => a.type === "pdf").length === 0 && !hasTranscribedAttachments)) return;
+  const req = ++quizReqRef.current; setQuizLoading(true); setQuizError(""); setQuiz([]); setAnswers([]); setQIndex(0); stopPlayback();
     setIsQuizFromHistory(false);
     const hasSeg = segments.length > 0;
     try {
@@ -1557,7 +1560,8 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   // MODO / SUBMIT / FILTROS
   // ═════════════════════════════════════════════════════════════════════════
   const hasSegments = segments.length > 0;
-  const hasMaterial = !!transcription || attachments.filter(a => a.type === "pdf").length > 0;
+  const hasTranscribedAttachments = attachments.some(a => (a.type === "audio" || a.type === "video") && a.transcription);
+  const hasMaterial = !!transcription || attachments.filter(a => a.type === "pdf").length > 0 || hasTranscribedAttachments;
 
   useEffect(() => {
     if (sessionHistory.length > 0 && openPanel === null) setOpenPanel("history");
