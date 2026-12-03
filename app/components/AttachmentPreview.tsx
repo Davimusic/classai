@@ -426,47 +426,91 @@ function AudioPlayer({ url, autoPlay = false, startTime = 0, endTime = 0 }: { ur
   );
 }
 
-function VideoPlayer({ url, autoPlay = false, startTime = 0, endTime = 0 }: { url: string; autoPlay?: boolean; startTime?: number; endTime?: number }) {
+function VideoPlayer({
+  url,
+  autoPlay = false,
+  startTime = 0,
+  endTime = 0,
+}: {
+  url: string;
+  autoPlay?: boolean;
+  startTime?: number;
+  endTime?: number;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const autoPlayTriggeredRef = useRef(false);
   const hasSeekedRef = useRef(false);
+  const hasAutoPlayedRef = useRef(false);
+  const startTimeRef = useRef(startTime);
+  const endTimeRef = useRef(endTime);
+  const autoPlayRef = useRef(autoPlay);
+
+  useEffect(() => {
+    startTimeRef.current = startTime;
+    endTimeRef.current = endTime;
+    autoPlayRef.current = autoPlay;
+  }, [startTime, endTime, autoPlay]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    
-    const onLoaded = () => {
-  if (startTime > 0 && !hasSeekedRef.current) {
-    video.currentTime = startTime;
-    hasSeekedRef.current = true;
-  }
-};
-const onTime = () => {
-  if (endTime > 0 && video.currentTime >= endTime) {
-    video.pause();
-    video.currentTime = endTime;
-  }
-};
-video.addEventListener("loadedmetadata", onLoaded);
-video.addEventListener("timeupdate", onTime);
-return () => {
-  video.removeEventListener("loadedmetadata", onLoaded);
-  video.removeEventListener("timeupdate", onTime);
-};
 
-  }, [url, startTime]);
+    hasSeekedRef.current = false;
+    hasAutoPlayedRef.current = false;
 
-  useEffect(() => {
-    if (autoPlay && !autoPlayTriggeredRef.current && videoRef.current) {
-      autoPlayTriggeredRef.current = true;
-      videoRef.current.play().catch(() => {});
-    }
-  }, [autoPlay]);
+    const seekIfNeeded = () => {
+      if (startTimeRef.current > 0 && !hasSeekedRef.current) {
+        try {
+          video.currentTime = startTimeRef.current;
+          hasSeekedRef.current = true;
+        } catch {}
+      }
+    };
+
+    const handleCanPlay = () => {
+      seekIfNeeded();
+
+      if (autoPlayRef.current && !hasAutoPlayedRef.current) {
+        hasAutoPlayedRef.current = true;
+        video.play().catch(() => {});
+      }
+    };
+
+    const handleTimeUpdate = () => {
+      if (endTimeRef.current > 0 && video.currentTime >= endTimeRef.current) {
+        video.pause();
+        try {
+          video.currentTime = endTimeRef.current;
+        } catch {}
+      }
+    };
+
+    video.addEventListener("loadedmetadata", seekIfNeeded);
+    video.addEventListener("canplay", handleCanPlay);
+    video.addEventListener("timeupdate", handleTimeUpdate);
+
+    return () => {
+      video.removeEventListener("loadedmetadata", seekIfNeeded);
+      video.removeEventListener("canplay", handleCanPlay);
+      video.removeEventListener("timeupdate", handleTimeUpdate);
+    };
+  }, [url]);
 
   return (
-    <video ref={videoRef} controls src={url} autoPlay={autoPlay} className="w-full rounded-lg">
-      Tu navegador no soporta reproducción de video.
-    </video>
+    <div
+      className="mx-auto flex w-full items-center justify-center overflow-hidden rounded-xl bg-black"
+      style={{ height: "min(62dvh, 560px)" }}
+    >
+      <video
+        ref={videoRef}
+        controls
+        src={url}
+        preload="metadata"
+        playsInline
+        className="h-full w-full object-contain"
+      >
+        Tu navegador no soporta reproducción de video.
+      </video>
+    </div>
   );
 }
 

@@ -488,6 +488,9 @@ function HomeInner() {
   const [toast, setToast] = useState<Toast>(null);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const hasTranscribedAttachments = attachments.some(
+    a => (a.type === "audio" || a.type === "video") && !!a.transcription?.trim()
+  );
   const [readingFiles, setReadingFiles] = useState(false);
   const [attachmentModalData, setAttachmentModalData] = useState<Attachment | null>(null);
   const [pdfCitationModalData, setPdfCitationModalData] = useState<{ fragment: { text: string; page: number; docName: string }; allCitations: ParsedChunk[] } | null>(null);
@@ -1143,18 +1146,20 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     throw new Error(lastMsg);
   };
   
-  const worker = async () => {
-    while (done < plan.length) {
-      const idx = done;
-      try {
-        results[idx] = await transcribeOne(idx);
-        done++;
-        onProgress(done, plan.length, `Transcribiendo parte ${done} de ${plan.length}`);
-      } catch (err) {
-        throw err;
-      }
-    }
-  };
+  let next = 0;
+
+const worker = async () => {
+  while (true) {
+    const idx = next++;
+    if (idx >= plan.length) return;
+
+    results[idx] = await transcribeOne(idx);
+    done++;
+    onProgress(done, plan.length, `Transcribiendo parte ${done} de ${plan.length}`);
+  }
+};
+
+await Promise.all([worker(), worker()]);
   
   await Promise.all([worker(), worker()]);
   
@@ -1405,7 +1410,28 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     const hasSeg = segments.length > 0;
     try {
       const pdfTexts = attachments.filter(a => a.type === "pdf").map(a => ({ name: a.name, text: a.text || "" }));
-      const res = await fetch("/api/quiz", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic: customPrompt.trim(), count: quizCount, transcription: hasSeg ? "" : transcription, segments: hasSeg ? segments : [], documents: pdfTexts }) });
+      const supportingFiles = attachments
+  .filter(a => (a.type === "audio" || a.type === "video") && a.transcription)
+  .map(a => ({
+    name: a.name,
+    type: a.type as "audio" | "video",
+    transcription: a.transcription,
+    segments: a.segments
+  }));
+
+const res = await fetch("/api/quiz", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    topic: customPrompt.trim(),
+    count: quizCount,
+    transcription: hasSeg ? "" : transcription,
+    segments: hasSeg ? segments : [],
+    documents: pdfTexts,
+    supportingFiles
+  })
+});
+      //const res = await fetch("/api/quiz", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic: customPrompt.trim(), count: quizCount, transcription: hasSeg ? "" : transcription, segments: hasSeg ? segments : [], documents: pdfTexts }) });
       const data = await res.json().catch(() => ({})); if (req !== quizReqRef.current) return;
       if (!res.ok) throw new Error(data.error || "Error al generar el quiz");
       const qs: QuizQ[] = data.questions || []; setQuiz(qs); setAnswers(new Array(qs.length).fill(null)); setQIndex(0);
@@ -1560,8 +1586,8 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   // MODO / SUBMIT / FILTROS
   // ═════════════════════════════════════════════════════════════════════════
   const hasSegments = segments.length > 0;
-  const hasTranscribedAttachments = attachments.some(a => (a.type === "audio" || a.type === "video") && a.transcription);
-  const hasMaterial = !!transcription || attachments.filter(a => a.type === "pdf").length > 0 || hasTranscribedAttachments;
+  //const hasTranscribedAttachments = attachments.some(a => (a.type === "audio" || a.type === "video") && a.transcription);
+  const hasMaterial =  !!transcription || attachments.some(a => a.type === "pdf") || hasTranscribedAttachments;
 
   useEffect(() => {
     if (sessionHistory.length > 0 && openPanel === null) setOpenPanel("history");
@@ -1747,30 +1773,32 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     )}
     {/* MODAL DE ARCHIVOS DE APOYO */}
     {/* MODAL DE ARCHIVOS DE APOYO */}
+    {/* MODAL DE ARCHIVOS DE APOYO */}
     {attachmentModalData && (
-      <div 
-        className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4" 
+      <div
+        className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
         onClick={() => setAttachmentModalData(null)}
       >
-        <div 
-          className="w-full max-w-3xl max-h-[95vh] overflow-y-auto rounded-2xl bg-white shadow-2xl dark:bg-zinc-900 relative" 
-          onClick={(e) => e.stopPropagation()} 
-          role="dialog" 
+        <div
+          className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-zinc-900"
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
           aria-modal="true"
         >
-          {/* Botón X siempre visible, más grande en móvil */}
-          <button 
-            onClick={() => setAttachmentModalData(null)} 
-            className="sticky top-2 right-2 float-right z-10 flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white/95 dark:bg-zinc-800/95 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition shadow-lg mr-2 mt-2"
-            aria-label="Cerrar"
-          >
-            <CloseIcon />
-          </button>
-          
-          <div className="p-4 sm:p-6 pt-2 sm:pt-4">
-            <h3 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-3 sm:mb-4 pr-12">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 sm:px-5">
+            <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-zinc-900 dark:text-zinc-100 sm:text-lg">
               {attachmentModalData.name}
             </h3>
+            <button
+              onClick={() => setAttachmentModalData(null)}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-700 transition hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 ${focusRing}`}
+              aria-label="Cerrar"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
             <AttachmentPreview
               key={`${attachmentModalData.id}-${(attachmentModalData as any)._seekTime || 0}-${(attachmentModalData as any)._endTime || 0}`}
               attachment={attachmentModalData}
@@ -1787,7 +1815,7 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="Nexus" className="h-8 w-8 text-violet-600 dark:text-violet-400" />
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis XD</h1>
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
           </div>
           {audioUrl && (
             <button onClick={handleNewSession} className={`inline-flex h-9 items-center gap-2 rounded-full border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Nueva sesión">
@@ -2301,7 +2329,12 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
                             </div>
                             <div className="min-w-0 flex-1">
                               <span className="block truncate text-sm text-zinc-700 dark:text-zinc-300">{att.name}</span>
-                              <span className="text-xs text-zinc-400">{(att.size / 1024 / 1024).toFixed(1)} MB{att.type === "pdf" && att.pages && ` · ${att.pages} pág.`}</span>
+                              <span className="text-xs text-zinc-400">
+                                {(att.size / 1024 / 1024).toFixed(1)} MB
+                                {att.type === "pdf" && att.pages && ` · ${att.pages} pág.`}
+                                {(att.type === "audio" || att.type === "video") && att.transcription && " · ✅ transcrito"}
+                                {(att.type === "audio" || att.type === "video") && !att.transcription && " · sin transcribir"}
+                              </span>
                             </div>
                           </div>
                           <button
