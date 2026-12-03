@@ -1746,29 +1746,33 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
       </div>
     )}
     {/* MODAL DE ARCHIVOS DE APOYO */}
+    {/* MODAL DE ARCHIVOS DE APOYO */}
     {attachmentModalData && (
-      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-2 sm:p-4" onClick={() => setAttachmentModalData(null)}>
+      <div 
+        className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4" 
+        onClick={() => setAttachmentModalData(null)}
+      >
         <div 
-          className="w-full max-w-2xl max-h-[95vh] overflow-y-auto rounded-2xl bg-white p-4 sm:p-6 shadow-2xl dark:bg-zinc-900 relative" 
+          className="w-full max-w-3xl max-h-[95vh] overflow-y-auto rounded-2xl bg-white shadow-2xl dark:bg-zinc-900 relative" 
           onClick={(e) => e.stopPropagation()} 
           role="dialog" 
           aria-modal="true"
         >
-          {/* Botón X más grande y accesible en móviles */}
+          {/* Botón X siempre visible, más grande en móvil */}
           <button 
             onClick={() => setAttachmentModalData(null)} 
-            className="absolute top-2 right-2 sm:top-4 sm:right-4 z-10 flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/90 dark:bg-zinc-800/90 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition shadow-lg"
+            className="sticky top-2 right-2 float-right z-10 flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white/95 dark:bg-zinc-800/95 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition shadow-lg mr-2 mt-2"
             aria-label="Cerrar"
           >
             <CloseIcon />
           </button>
           
-          <div className="pr-8 sm:pr-0">
-            <h3 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-3 sm:mb-4 pr-4">
+          <div className="p-4 sm:p-6 pt-2 sm:pt-4">
+            <h3 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-3 sm:mb-4 pr-12">
               {attachmentModalData.name}
             </h3>
             <AttachmentPreview
-              key={`${attachmentModalData.id}-${(attachmentModalData as any)._seekTime || 0}`}
+              key={`${attachmentModalData.id}-${(attachmentModalData as any)._seekTime || 0}-${(attachmentModalData as any)._endTime || 0}`}
               attachment={attachmentModalData}
               autoPlay={true}
               startTime={(attachmentModalData as any)._seekTime || 0}
