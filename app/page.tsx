@@ -1747,19 +1747,34 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     )}
     {/* MODAL DE ARCHIVOS DE APOYO */}
     {attachmentModalData && (
-      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => setAttachmentModalData(null)}>
-        <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{attachmentModalData.name}</h3>
-            <button onClick={() => setAttachmentModalData(null)} className="p-1 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"><CloseIcon /></button>
+      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-2 sm:p-4" onClick={() => setAttachmentModalData(null)}>
+        <div 
+          className="w-full max-w-2xl max-h-[95vh] overflow-y-auto rounded-2xl bg-white p-4 sm:p-6 shadow-2xl dark:bg-zinc-900 relative" 
+          onClick={(e) => e.stopPropagation()} 
+          role="dialog" 
+          aria-modal="true"
+        >
+          {/* Botón X más grande y accesible en móviles */}
+          <button 
+            onClick={() => setAttachmentModalData(null)} 
+            className="absolute top-2 right-2 sm:top-4 sm:right-4 z-10 flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/90 dark:bg-zinc-800/90 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition shadow-lg"
+            aria-label="Cerrar"
+          >
+            <CloseIcon />
+          </button>
+          
+          <div className="pr-8 sm:pr-0">
+            <h3 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-3 sm:mb-4 pr-4">
+              {attachmentModalData.name}
+            </h3>
+            <AttachmentPreview
+              key={`${attachmentModalData.id}-${(attachmentModalData as any)._seekTime || 0}`}
+              attachment={attachmentModalData}
+              autoPlay={true}
+              startTime={(attachmentModalData as any)._seekTime || 0}
+              endTime={(attachmentModalData as any)._endTime || 0}
+            />
           </div>
-          {/* AQUÍ SE PASA EL startTime AL COMPONENTE */}
-          <AttachmentPreview 
-            attachment={attachmentModalData} 
-            autoPlay={true} 
-            startTime={(attachmentModalData as any)._seekTime || 0}
-            endTime={(attachmentModalData as any)._endTime || 0}
-          />
         </div>
       </div>
     )}
@@ -1768,7 +1783,7 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="Nexus" className="h-8 w-8 text-violet-600 dark:text-violet-400" />
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis</h1>
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Nexus: Motor de Síntesis XD</h1>
           </div>
           {audioUrl && (
             <button onClick={handleNewSession} className={`inline-flex h-9 items-center gap-2 rounded-full border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 ${focusRing}`} aria-label="Nueva sesión">
