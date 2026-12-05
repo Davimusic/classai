@@ -13,7 +13,23 @@ type Mode = "answer" | "markers" | "topics" | "quiz";
 type Notice = { level: "error" | "warn" | "info"; text: string };
 type ChunkResult = { text: string; segments: Segment[] };
 type DictState = "idle" | "live" | "rec" | "busy";
-type QuizQ = { question: string; options: string[]; correct: number; explanation: string; ref: string; at: number | null };
+type QuizQ = {
+  question: string;
+  options: string[];
+  correct: number;
+  explanation: string;
+  source?: {
+    kind: "pdf" | "audio" | "video" | "att_audio" | "class";
+    fileName: string;
+    at: number | null;
+    page?: number | null; // <-- AÑADIDO: Recibe el número de página real
+    quote: string;
+    chunkId: string;
+  };
+  ref?: string;
+  at?: number | null;
+};
+
 
 type Attachment = {
   id: string; name: string; type: "pdf" | "audio" | "video" | "midi";
@@ -25,6 +41,7 @@ type SessionHistoryItem = {
   id: string; timestamp: string;
   type: "qa" | "task" | "note" | "system_update" | "quiz" | "markers" | "marks";
   title: string; content: string;
+  evidences?: Attachment[];
 };
 
 type SavedSession = { 
@@ -484,6 +501,9 @@ function HomeInner() {
 
   // ── Historial / citas / adjuntos ───────────────────────────────────────────
   const [sessionHistory, setSessionHistory] = useState<SessionHistoryItem[]>([]);
+  // Espejo del historial: permite leer el valor más reciente dentro de funciones async largas
+  const sessionHistoryRef = useRef<SessionHistoryItem[]>([]);
+  useEffect(() => { sessionHistoryRef.current = sessionHistory; }, [sessionHistory]);
   const [parsedCitations, setParsedCitations] = useState<ParsedChunk[]>([]);
   const [toast, setToast] = useState<Toast>(null);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
@@ -743,120 +763,120 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   const files = Array.from(e.target.files || []);
   if (supportingFilesRef.current) supportingFilesRef.current.value = "";
   if (files.length === 0) return;
+  
   setReadingFiles(true);
-  const newAttachments: Attachment[] = []; const pairs: { file: File; att: Attachment }[] = [];
+  const newAttachments: Attachment[] = []; 
+  const pairs: { file: File; att: Attachment }[] = [];
   
   for (const file of files) {
-    const id = Math.random().toString(36).slice(2, 9); let att: Attachment;
-    
-    if (file.type === "application/pdf") {
+    const id = Math.random().toString(36).slice(2, 9); 
+    // 1. Creamos la URL local SIEMPRE, antes de intentar cualquier decodificación
+    const localUrl = URL.createObjectURL(file); 
+    let att: Attachment;
+
+    // 2. PDF
+    if (file.type === "application/pdf" || file.name.endsWith(".pdf")) {
       try {
         const { text, pages } = await extractPdfText(file);
-        if (text.replace(/\[Página \d+\]/g, "").trim().length < 50) { 
-          await modal.alert({ title: "PDF no legible", message: `"${file.name}" parece escaneado.`, variant: "warning" }); 
-          continue; 
+        if (text.replace(/\[Página \d+\]/g, "").trim().length < 50) {
+          await modal.alert({ title: "PDF no legible", message: `"${file.name}" parece escaneado.`, variant: "warning" });
+          continue; // Los PDFs ilegibles sí se descartan
         }
-        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl: URL.createObjectURL(file) };
-      } catch { 
-        await modal.alert({ title: "Error", message: `No se pudo leer "${file.name}".`, variant: "danger" }); 
-        continue; 
+        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl };
+      } catch {
+        await modal.alert({ title: "Error", message: `No se pudo leer "${file.name}".`, variant: "danger" });
+        continue;
       }
-    } else if (file.type.startsWith("video/")) {
+    } 
+    // 3. MIDI (Verificación estricta por extensión para evitar el EncodingError)
+    else if (file.name.endsWith(".mid") || file.name.endsWith(".midi") || file.type === "audio/midi") {
+      att = { id, name: file.name, type: "midi", size: file.size, localUrl };
+    } 
+    // 4. Video
+    else if (file.type.startsWith("video/")) {
       try {
         setProcessStatus(`Extrayendo audio de ${file.name}...`);
         const { samples, rate, duration } = await extractAudioFromVideo(file);
-        
         setProcessStatus(`Transcribiendo ${file.name}...`);
         const { text, segments } = await transcribeAttachmentChunks(samples, rate, (done, total, label) => {
           setProcessStatus(`${file.name}: ${label}`);
         });
-        
-        att = {
-          id, name: file.name, type: "video", size: file.size,
-          localUrl: URL.createObjectURL(file),
-          transcription: text,
-          segments: segments,
-          audioDuration: duration
-        };
+        att = { id, name: file.name, type: "video", size: file.size, localUrl, transcription: text, segments, audioDuration: duration };
         setToast({ message: `✅ Video transcrito: ${file.name}`, type: 'success' });
       } catch (err) {
-        await modal.alert({ 
-          title: "Error al procesar video", 
-          message: `No se pudo transcribir "${file.name}". ${err instanceof Error ? err.message : ""}`, 
-          variant: "danger" 
-        });
-        continue;
+        // <-- CAMBIO CLAVE: Ya NO usamos 'continue'. Lo agregamos sin transcripción.
+        console.warn(`Fallo al transcribir video ${file.name}:`, err);
+        att = { id, name: file.name, type: "video", size: file.size, localUrl };
+        setToast({ message: `⚠️ ${file.name} añadido sin transcripción (formato no soportado)`, type: 'warning' });
       }
-    } else if (file.type.startsWith("audio/")) {
+    } 
+    // 5. Audio
+    else if (file.type.startsWith("audio/")) {
       try {
         setProcessStatus(`Transcribiendo ${file.name}...`);
         const { samples, rate } = await decodeToMono(file);
         const duration = samples.length / rate;
-        
         const { text, segments } = await transcribeAttachmentChunks(samples, rate, (done, total, label) => {
           setProcessStatus(`${file.name}: ${label}`);
         });
-        
-        att = {
-          id, name: file.name, type: "audio", size: file.size,
-          localUrl: URL.createObjectURL(file),
-          transcription: text,
-          segments: segments,
-          audioDuration: duration
-        };
+        att = { id, name: file.name, type: "audio", size: file.size, localUrl, transcription: text, segments, audioDuration: duration };
         setToast({ message: `✅ Audio transcrito: ${file.name}`, type: 'success' });
       } catch (err) {
-        await modal.alert({ 
-          title: "Error al procesar audio", 
-          message: `No se pudo transcribir "${file.name}". ${err instanceof Error ? err.message : ""}`, 
-          variant: "danger" 
-        });
-        continue;
+        // <-- CAMBIO CLAVE: Ya NO usamos 'continue'. Lo agregamos sin transcripción.
+        console.warn(`Fallo al transcribir audio ${file.name}:`, err);
+        att = { id, name: file.name, type: "audio", size: file.size, localUrl };
+        setToast({ message: `⚠️ ${file.name} añadido sin transcripción (formato no soportado)`, type: 'warning' });
       }
-    } else if (file.name.endsWith(".mid") || file.name.endsWith(".midi")) {
-      att = { id, name: file.name, type: "midi", size: file.size, localUrl: URL.createObjectURL(file) };
-    } else { 
-      await modal.alert({ title: "Tipo no soportado", message: file.name, variant: "warning" }); 
-      continue; 
+    } 
+    // 6. Otros
+    else {
+      await modal.alert({ title: "Tipo no soportado", message: file.name, variant: "warning" });
+      continue;
     }
     
-    newAttachments.push(att); 
+    // Si llegamos aquí, el objeto 'att' es válido y se agrega a la lista
+    newAttachments.push(att);
     pairs.push({ file, att });
   }
   
-  const baseIndex = attachments.length; 
+  const baseIndex = attachments.length;
   const merged0 = [...attachments, ...newAttachments];
-  setAttachments(merged0); 
+  setAttachments(merged0);
   setReadingFiles(false);
   setProcessStatus("");
-
+  
+  // Subida a la nube si la sesión ya está guardada
   if (saveStatus === "saved" && sessionIdRef.current && pairs.length > 0) {
     setSaveStatus("saving"); setSaveWarning(""); setSaveProgress("Actualizando sesión...");
     try {
       const keys = new Map<string, string>(); const failed: string[] = [];
       for (let i = 0; i < pairs.length; i++) {
-        try { 
-          const b2Key = await uploadSupportingFile(pairs[i].att, sessionIdRef.current, baseIndex + i, pairs[i].file); 
-          keys.set(pairs[i].att.id, b2Key); 
+        try {
+          const b2Key = await uploadSupportingFile(pairs[i].att, sessionIdRef.current, baseIndex + i, pairs[i].file);
+          keys.set(pairs[i].att.id, b2Key);
         } catch { failed.push(pairs[i].att.name); }
       }
       const merged = merged0.map(a => keys.has(a.id) ? { ...a, b2Key: keys.get(a.id), localUrl: a.localUrl } : a);
-      const okNames = pairs.filter(p => keys.has(p.att.id) || p.att.type === "pdf").map(p => p.att.name);
+      const okNames = pairs.filter(p => keys.has(p.att.id) || p.att.type === "pdf" || p.att.type === "midi").map(p => p.att.name);
+      
       let hist = sessionHistory;
       if (okNames.length > 0) hist = [...sessionHistory, sysEvent("Archivos agregados", `Se añadieron: ${okNames.join(", ")}`)];
+      
       const tags = draftTags.split(",").map(t => t.trim()).filter(Boolean);
-      await saveSession(tags, merged.filter(a => a.b2Key || a.type === "pdf"), hist, markers);
+      await saveSession(tags, merged.filter(a => a.b2Key || a.type === "pdf" || a.type === "midi"), hist, markers);
+      
       setAttachments(merged); setSessionHistory(hist);
       if (failed.length) setSaveWarning(`No se pudo subir: ${failed.join(", ")}`);
       else setToast({ message: `✅ ${okNames.length} archivo(s) guardado(s)`, type: 'success' });
+      
       setSaveStatus("saved"); refreshSessions();
-    } catch (err) { 
-      setSaveStatus("error"); showError("No se pudieron guardar los archivos", err); 
+    } catch (err) {
+      setSaveStatus("error"); showError("No se pudieron guardar los archivos", err);
     } finally { setSaveProgress(""); }
-  } else if (pairs.length > 0) { 
-    setToast({ message: `📎 ${pairs.length} archivo(s) añadido(s) localmente`, type: 'info' }); 
+  } else if (pairs.length > 0) {
+    setToast({ message: `📎 ${pairs.length} archivo(s) añadido(s) localmente`, type: 'info' });
   }
-  };
+};
 
   const removeAttachment = async (id: string) => {
     const attToRemove = attachments.find(a => a.id === id);
@@ -872,6 +892,169 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     }
   };
 
+  // ═════════════════════════════════════════════════════════════════════════
+// EVIDENCIAS PARA TAREAS (Reutiliza la lógica de Attachment existente)
+// ═════════════════════════════════════════════════════════════════════════
+/*const handleAddTaskEvidence = async (taskId: string, fileList: FileList | null) => {
+  if (!fileList || fileList.length === 0) return;
+  const files = Array.from(fileList);
+  setReadingFiles(true);
+
+  const newEvidences: Attachment[] = [];
+  for (const file of files) {
+    const id = Math.random().toString(36).slice(2, 9);
+    const localUrl = URL.createObjectURL(file);
+    let att: Attachment;
+
+    try {
+      // 1. PDF
+      if (file.type === "application/pdf" || file.name.endsWith(".pdf")) {
+        const { text, pages } = await extractPdfText(file);
+        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl };
+      }
+      // 2. MIDI (ANTES que audio para evitar EncodingError)
+      else if (file.name.endsWith(".mid") || file.name.endsWith(".midi") || file.type === "audio/midi") {
+        att = { id, name: file.name, type: "midi", size: file.size, localUrl };
+      }
+      // 3. Video
+      else if (file.type.startsWith("video/")) {
+        try {
+          setProcessStatus(`Procesando ${file.name}...`);
+          const { samples, rate, duration } = await extractAudioFromVideo(file);
+          const { text, segments } = await transcribeAttachmentChunks(samples, rate, () => {});
+          att = { id, name: file.name, type: "video", size: file.size, localUrl, transcription: text, segments, audioDuration: duration };
+        } catch (err) {
+          console.warn(`Fallo al transcribir video ${file.name}:`, err);
+          att = { id, name: file.name, type: "video", size: file.size, localUrl };
+          setToast({ message: `⚠️ ${file.name} añadido sin transcripción`, type: 'warning' });
+        }
+      }
+      // 4. Audio
+      else if (file.type.startsWith("audio/")) {
+        try {
+          setProcessStatus(`Transcribiendo ${file.name}...`);
+          const { samples, rate } = await decodeToMono(file);
+          const { text, segments } = await transcribeAttachmentChunks(samples, rate, () => {});
+          att = { id, name: file.name, type: "audio", size: file.size, localUrl, transcription: text, segments, audioDuration: samples.length / rate };
+        } catch (err) {
+          console.warn(`Fallo al transcribir audio ${file.name}:`, err);
+          att = { id, name: file.name, type: "audio", size: file.size, localUrl };
+          setToast({ message: `⚠️ ${file.name} añadido sin transcripción`, type: 'warning' });
+        }
+      }
+      else {
+        URL.revokeObjectURL(localUrl);
+        continue;
+      }
+      newEvidences.push(att);
+    } catch (err) {
+      console.error("Error procesando evidencia:", err);
+      URL.revokeObjectURL(localUrl);
+    }
+  }
+
+  setReadingFiles(false);
+  setProcessStatus("");
+  if (newEvidences.length === 0) return;
+
+  // ═══════════════════════════════════════════════════════════════
+  // PASO 1: Actualizar estado local INMEDIATAMENTE (para todas las evidencias)
+  // ═══════════════════════════════════════════════════════════════
+  const updatedHistory = sessionHistory.map(item => 
+    item.id === taskId 
+      ? { ...item, evidences: [...(item.evidences || []), ...newEvidences] }
+      : item
+  );
+  setSessionHistory(updatedHistory);
+
+  // ═══════════════════════════════════════════════════════════════
+  // PASO 2: Si la sesión está guardada, subir a la nube
+  // ═══════════════════════════════════════════════════════════════
+  if (saveStatus === "saved" && sessionIdRef.current) {
+    setSaveStatus("saving");
+    try {
+      // Subir SOLO audio/video a B2 (PDFs y MIDIs solo guardan metadatos)
+      const evidencesWithKeys = await Promise.all(
+        newEvidences.map(async (att) => {
+          if (att.type === "audio" || att.type === "video") {
+            try {
+              const blob = await (await fetch(att.localUrl!)).blob();
+              const b2Key = await uploadSupportingFile(
+                att, 
+                sessionIdRef.current!, 
+                Date.now() + Math.floor(Math.random() * 1000), 
+                blob
+              );
+              return { ...att, b2Key };
+            } catch (err) {
+              console.warn(`No se pudo subir ${att.name}:`, err);
+              return att; // Se guarda sin b2Key
+            }
+          }
+          return att; // PDFs y MIDIs no se suben a B2
+        })
+      );
+
+      // Construir historial final con las evidencias actualizadas
+      const finalHistory = updatedHistory.map(item => 
+        item.id === taskId 
+          ? { 
+              ...item, 
+              evidences: [
+                ...(item.evidences || []).filter(e => !newEvidences.some(n => n.id === e.id)),
+                ...evidencesWithKeys
+              ]
+            }
+          : item
+      );
+
+      // Guardar TODO en la nube (una sola llamada)
+      await saveSession(
+        draftTags.split(",").map(t => t.trim()).filter(Boolean),
+        attachments,
+        finalHistory,
+        markers
+      );
+
+      // Actualizar estado local con las claves de B2
+      setSessionHistory(finalHistory);
+      setSaveStatus("saved");
+      setToast({ message: `✅ ${newEvidences.length} evidencia(s) guardada(s)`, type: 'success' });
+    } catch (err) {
+      setSaveStatus("error");
+      showError("No se pudieron subir las evidencias", err);
+    }
+  } else {
+    setToast({ message: `📎 ${newEvidences.length} evidencia(s) añadida(s) localmente`, type: 'info' });
+  }
+};
+
+const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
+  // 1. Encontrar la evidencia para limpiar la URL local
+  const evToRemove = sessionHistory.find(item => item.id === taskId)?.evidences?.find(e => e.id === evidenceId);
+  if (evToRemove?.localUrl) URL.revokeObjectURL(evToRemove.localUrl);
+
+  // 2. Eliminar del estado local
+  setSessionHistory(prev => prev.map(item => 
+    item.id === taskId ? { ...item, evidences: item.evidences?.filter(e => e.id !== evidenceId) } : item
+  ));
+
+  // 3. Sincronizar con la nube si está guardado
+  if (saveStatus === "saved" && sessionIdRef.current) {
+    try {
+      // Reutilizamos saveSession con el historial actualizado
+      await saveSession(
+        draftTags.split(",").map(t => t.trim()).filter(Boolean), 
+        attachments, 
+        sessionHistory.map(item => item.id === taskId ? { ...item, evidences: item.evidences?.filter(e => e.id !== evidenceId) } : item), 
+        markers
+      );
+      setToast({ message: "🗑️ Evidencia eliminada", type: 'success' });
+    } catch (err) {
+      showError("No se pudo actualizar la tarea", err);
+    }
+  }
+};*/
  
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -891,12 +1074,15 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
   };
   useEffect(() => { refreshSessions(); }, []);
 
+  // Las URL blob: dejan de funcionar al cerrar la página: nunca se guardan en la nube
+  const withoutLocalUrl = (a: Attachment): Attachment => { const copy = { ...a }; delete copy.localUrl; return copy; };
   const saveSession = async (tags: string[] = [], savedAttachments: Attachment[] = [], history: SessionHistoryItem[] = [], savedMarkers: Marker[] = []): Promise<void> => {
     if (!sessionIdRef.current || !audioKeyRef.current) throw new Error("Sesión no inicializada");
-    const safeAttachments = savedAttachments.filter(a => a.b2Key || a.type === "pdf");
+    const safeAttachments = savedAttachments.filter(a => a.b2Key || a.type === "pdf").map(withoutLocalUrl);
+    const safeHistory = history.map(item => item.evidences ? { ...item, evidences: item.evidences.map(withoutLocalUrl) } : item);
     const res = await fetch("/api/storage/session", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: sessionIdRef.current, title: titleRef.current, createdAt: createdAtRef.current, audioKey: audioKeyRef.current, audioType: audioTypeRef.current, duration: durationRef.current, peaks: peaksRef.current.map((p) => Math.round(p * 100)), transcription: transcriptRef.current.text, segments: transcriptRef.current.segments, tags, attachments: safeAttachments, history, markers: savedMarkers }),
+      body: JSON.stringify({ id: sessionIdRef.current, title: titleRef.current, createdAt: createdAtRef.current, audioKey: audioKeyRef.current, audioType: audioTypeRef.current, duration: durationRef.current, peaks: peaksRef.current.map((p) => Math.round(p * 100)), transcription: transcriptRef.current.text, segments: transcriptRef.current.segments, tags, attachments: safeAttachments, history: safeHistory, markers: savedMarkers }),
     });
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || "No se pudo guardar."); }
   };
@@ -940,8 +1126,12 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
         try { const b2Key = await uploadSupportingFile(att, id, i); savedAttachments.push({ ...att, b2Key, localUrl: undefined }); }
         catch { failedUploads.push(att.name); if (att.type === "pdf") savedAttachments.push({ ...att, b2Key: undefined, localUrl: undefined }); }
       }
+      setSaveProgress("Subiendo evidencias de tareas...");
+      const { history: historyWithEvidences, failed: failedEvidences } = await uploadTaskEvidences(sessionHistory, id);
+      failedUploads.push(...failedEvidences);
+      setSessionHistory(historyWithEvidences);
       setSaveProgress("Guardando metadatos...");
-      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), savedAttachments, sessionHistory, markers);
+      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), savedAttachments, historyWithEvidences, markers);
       setAttachments(attachments.map(a => { const s = savedAttachments.find(x => x.id === a.id); return s ? { ...s, localUrl: a.localUrl } : a; }));
       if (failedUploads.length) setSaveWarning(`No se pudo subir: ${failedUploads.join(", ")}`);
       setSaveStatus("saved"); setShowSaveModal(false); setSaveProgress("");
@@ -952,29 +1142,97 @@ window.addEventListener("beforeunload", h); return () => window.removeEventListe
     }
   };
 
-  const openSession = async (id: string) => {
-    if (openingId) return;
-    if (!await confirmExitIfNeeded()) return;
-    resetRecording(); setOpeningId(id);
-    try {
-      const r = await fetch(`/api/storage/session?id=${encodeURIComponent(id)}`, { cache: "no-store" });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || "No pude abrir esta sesión.");
-      sessionIdRef.current = id; audioKeyRef.current = d.audioKey; audioTypeRef.current = d.audioType || "";
-      titleRef.current = d.title || ""; createdAtRef.current = d.createdAt || ""; durationRef.current = d.duration || 0;
-      transcriptRef.current = { text: d.transcription || "", segments: d.segments || [] };
-      setAttachments(d.attachments || []); setSessionHistory(d.history || []);
-      setMarkers(d.markers || []);
-      if (Array.isArray(d.markers) && d.markers.length > 0) lastTopicsRef.current = d.markers;
-      setDraftName(d.title || ""); setDraftTags((d.tags || []).join(", "));
-      peaksRef.current = (d.peaks || []).map((p: number) => p / 100);
-      setAudioDuration(d.duration || 0); setPeaksVersion((v) => v + 1);
-      setAudioUrl(d.audioUrl); setSaveStatus("saved");
-      if (d.transcription) { setTranscription(d.transcription); setSegments(d.segments || []); }
-      else { const blob = await (await fetch(d.audioUrl)).blob(); setAudioBlob(blob); await prepareAudio(blob, false); }
-    } catch (err) { resetRecording(); showError("No pude abrir esta sesión", err); }
-    finally { setOpeningId(""); }
-  };
+  
+
+  // Helper: obtener URL firmada desde la clave de B2
+const getFileUrl = async (key: string): Promise<string | undefined> => {
+  try {
+    const r = await fetch(`/api/storage/file-url?key=${encodeURIComponent(key)}`);
+    const d = await r.json();
+    return r.ok && d.url ? d.url : undefined;
+  } catch { return undefined; }
+};
+
+const openSession = async (id: string) => {
+  if (openingId) return;
+  if (!await confirmExitIfNeeded()) return;
+  resetRecording(); setOpeningId(id);
+  try {
+    const r = await fetch(`/api/storage/session?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "No pude abrir esta sesión.");
+    
+    sessionIdRef.current = id; 
+    audioKeyRef.current = d.audioKey; 
+    audioTypeRef.current = d.audioType || "";
+    titleRef.current = d.title || ""; 
+    createdAtRef.current = d.createdAt || ""; 
+    durationRef.current = d.duration || 0;
+    transcriptRef.current = { text: d.transcription || "", segments: d.segments || [] };
+
+    // ═══════════════════════════════════════════════════════════════
+    // HIDRATACIÓN DE URLs: Generar URLs firmadas para TODOS los archivos
+    // Esto es CRÍTICO para que las evidencias de tareas se reproduzcan
+    // después de recargar la página.
+    // ═══════════════════════════════════════════════════════════════
+    const hydrateAttachment = async (att: Attachment): Promise<Attachment> => {
+      // La localUrl que viene de la nube es una URL blob: que ya murió al cerrar
+      // la página, así que se descarta para que no tape a la URL firmada.
+      const base = att.localUrl ? { ...att, localUrl: undefined } : att;
+      // Si el archivo está en la nube y no trae URL, generar una URL firmada
+      if (base.b2Key && !base.url) {
+        const url = await getFileUrl(base.b2Key);
+        if (url) return { ...base, url };
+      }
+      return base;
+    };
+
+    // 1. Hidratar attachments principales (archivos de apoyo globales)
+    const hydratedAttachments = await Promise.all(
+      (d.attachments || []).map(hydrateAttachment)
+    );
+    setAttachments(hydratedAttachments);
+
+    // 2. Hidratar evidencias de tareas en el historial
+    const hydratedHistory = await Promise.all(
+      (d.history || []).map(async (item: SessionHistoryItem) => {
+        if (item.evidences && item.evidences.length > 0) {
+          const hydratedEvidences = await Promise.all(
+            item.evidences.map(hydrateAttachment)
+          );
+          return { ...item, evidences: hydratedEvidences };
+        }
+        return item;
+      })
+    );
+    setSessionHistory(hydratedHistory);
+
+    // Resto de la configuración de la sesión
+    setMarkers(d.markers || []);
+    if (Array.isArray(d.markers) && d.markers.length > 0) lastTopicsRef.current = d.markers;
+    setDraftName(d.title || ""); 
+    setDraftTags((d.tags || []).join(", "));
+    peaksRef.current = (d.peaks || []).map((p: number) => p / 100);
+    setAudioDuration(d.duration || 0); 
+    setPeaksVersion((v) => v + 1);
+    setAudioUrl(d.audioUrl); 
+    setSaveStatus("saved");
+    
+    if (d.transcription) { 
+      setTranscription(d.transcription); 
+      setSegments(d.segments || []); 
+    } else { 
+      const blob = await (await fetch(d.audioUrl)).blob(); 
+      setAudioBlob(blob); 
+      await prepareAudio(blob, false); 
+    }
+  } catch (err) { 
+    resetRecording(); 
+    showError("No pude abrir esta sesión", err); 
+  } finally { 
+    setOpeningId(""); 
+  }
+};
 
   const deleteSession = async (id: string) => {
     const ok = await modal.confirm({ title: "¿Borrar esta sesión?", message: "Se eliminarán todos los archivos. No se puede deshacer.", confirmText: "Sí, borrar", variant: "danger" });
@@ -1542,6 +1800,235 @@ const res = await fetch("/api/quiz", {
       showError("No se pudo guardar", e);
     } finally { setQuickSaving(false); }
   };
+
+  // Sube a B2 las evidencias de tareas que aún no tienen b2Key (de cualquier tipo) y
+  // devuelve el historial con las claves puestas + los nombres de las que fallaron.
+  const uploadTaskEvidences = async (history: SessionHistoryItem[], sessionId: string): Promise<{ history: SessionHistoryItem[]; failed: string[] }> => {
+    let result = history; const failed: string[] = []; let n = 0;
+    for (const item of history) {
+      for (const ev of item.evidences || []) {
+        if (ev.b2Key) continue;
+        if (!ev.localUrl) { failed.push(ev.name); continue; }
+        try {
+          const blob = await (await fetch(ev.localUrl)).blob();
+          const b2Key = await uploadSupportingFile(ev, sessionId, Date.now() + n++, blob);
+          result = result.map(it => it.id === item.id ? { ...it, evidences: it.evidences?.map(e => e.id === ev.id ? { ...e, b2Key } : e) } : it);
+        } catch (err) { console.warn(`No se pudo subir ${ev.name}:`, err); failed.push(ev.name); }
+      }
+    }
+    return { history: result, failed };
+  };
+
+const handleAddTaskEvidence = async (taskId: string, fileList: FileList | null) => {
+  if (!fileList || fileList.length === 0) return;
+  const files = Array.from(fileList);
+  setReadingFiles(true);
+  const newEvidences: Attachment[] = [];
+
+  for (const file of files) {
+    const id = Math.random().toString(36).slice(2, 9);
+    const localUrl = URL.createObjectURL(file);
+    try {
+      let att: Attachment;
+      if (file.type === "application/pdf" || file.name.endsWith(".pdf")) {
+        const { text, pages } = await extractPdfText(file);
+        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl };
+      } else if (file.name.endsWith(".mid") || file.name.endsWith(".midi") || file.type === "audio/midi") {
+        att = { id, name: file.name, type: "midi", size: file.size, localUrl };
+      } else if (file.type.startsWith("video/")) {
+        const { samples, rate, duration } = await extractAudioFromVideo(file);
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, () => {});
+        att = { id, name: file.name, type: "video", size: file.size, localUrl, transcription: text, segments, audioDuration: duration };
+      } else if (file.type.startsWith("audio/")) {
+        const { samples, rate } = await decodeToMono(file);
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, () => {});
+        att = { id, name: file.name, type: "audio", size: file.size, localUrl, transcription: text, segments, audioDuration: samples.length / rate };
+      } else { continue; }
+      newEvidences.push(att);
+    } catch (err) { console.error("Error procesando evidencia:", err); }
+  }
+
+  setReadingFiles(false);
+  if (newEvidences.length === 0) return;
+
+  // 1. Actualizar estado local inmediatamente. Se parte del historial más reciente
+  //    (sessionHistoryRef) y no del de cuando se abrió el selector, porque la
+  //    transcripción de un audio o video puede tardar minutos.
+  const updatedHistory = sessionHistoryRef.current.map(item =>
+    item.id === taskId ? { ...item, evidences: [...(item.evidences || []), ...newEvidences] } : item
+  );
+  setSessionHistory(updatedHistory);
+
+  // 2. Subir los archivos a la nube si la sesión ya está guardada
+  if (saveStatus === "saved" && sessionIdRef.current && audioKeyRef.current) {
+    setSaveStatus("saving");
+    try {
+      const { history: finalHistory, failed } = await uploadTaskEvidences(updatedHistory, sessionIdRef.current);
+      setSessionHistory(finalHistory);
+      // 3. Guardar los metadatos de la sesión. Sin este paso la nube conserva el
+      //    historial antiguo y las evidencias desaparecen al volver a abrir la sesión.
+      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, finalHistory, markers);
+      refreshSessions();
+      setSaveStatus("saved");
+      if (failed.length) setSaveWarning(`No se pudo subir: ${failed.join(", ")}`);
+      else setToast({ message: `✅ Evidencia(s) guardada(s) en la nube`, type: 'success' });
+    } catch (err) {
+      setSaveStatus("error");
+      showError("No se pudieron guardar las evidencias", err);
+    }
+  } else if (saveStatus === "saved") {
+    setToast({ message: `⚠️ ${newEvidences.length} evidencia(s) añadida(s) solo en este dispositivo: esta sesión no está sincronizada con la nube`, type: 'warning' });
+  } else {
+    setToast({ message: `📎 ${newEvidences.length} evidencia(s) añadida(s). Guarda la sesión para subirlas a la nube`, type: 'info' });
+  }
+};
+
+const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
+  const evToRemove = sessionHistory.find(i => i.id === taskId)?.evidences?.find(e => e.id === evidenceId);
+  if (evToRemove?.localUrl) URL.revokeObjectURL(evToRemove.localUrl);
+
+  const updatedHistory = sessionHistory.map(item =>
+    item.id === taskId ? { ...item, evidences: item.evidences?.filter(e => e.id !== evidenceId) } : item
+  );
+  setSessionHistory(updatedHistory);
+
+  if (saveStatus === "saved" && sessionIdRef.current) {
+    try {
+      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, updatedHistory, markers);
+      setToast({ message: "🗑️ Evidencia eliminada", type: 'success' });
+    } catch (err) { showError("No se pudo actualizar", err); }
+  }
+};
+
+
+
+  // ═════════════════════════════════════════════════════════════════════════
+// EVIDENCIAS PARA TAREAS (Solo Tareas, no Notas)
+// ═════════════════════════════════════════════════════════════════════════
+// Helper: obtener URL firmada desde la clave de B2
+
+
+/*const handleAddTaskEvidence = async (taskId: string, fileList: FileList | null) => {
+  if (!fileList || fileList.length === 0) return;
+  const files = Array.from(fileList);
+  setReadingFiles(true);
+
+  const newEvidences: Attachment[] = [];
+
+  for (const file of files) {
+    const id = Math.random().toString(36).slice(2, 9);
+    const localUrl = URL.createObjectURL(file); // se conserva SIEMPRE
+    let att: Attachment;
+
+    // 1. MIDI primero (evita EncodingError)
+    if (/\.(mid|midi)$/i.test(file.name) || file.type === "audio/midi") {
+      att = { id, name: file.name, type: "midi", size: file.size, localUrl };
+    }
+    // 2. PDF
+    else if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+      try {
+        const { text, pages } = await extractPdfText(file);
+        att = { id, name: file.name, type: "pdf", size: file.size, text, pages, localUrl };
+      } catch {
+        att = { id, name: file.name, type: "pdf", size: file.size, localUrl };
+      }
+    }
+    // 3. Video
+    else if (file.type.startsWith("video/")) {
+      try {
+        setProcessStatus(`Procesando ${file.name}...`);
+        const { samples, rate, duration } = await extractAudioFromVideo(file);
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, (_d, _t, label) => setProcessStatus(`${file.name}: ${label}`));
+        att = { id, name: file.name, type: "video", size: file.size, localUrl, transcription: text, segments, audioDuration: duration };
+      } catch (err) {
+        console.warn("Video sin transcripción:", err);
+        att = { id, name: file.name, type: "video", size: file.size, localUrl };
+      }
+    }
+    // 4. Audio
+    else if (file.type.startsWith("audio/")) {
+      try {
+        setProcessStatus(`Transcribiendo ${file.name}...`);
+        const { samples, rate } = await decodeToMono(file);
+        const { text, segments } = await transcribeAttachmentChunks(samples, rate, (_d, _t, label) => setProcessStatus(`${file.name}: ${label}`));
+        att = { id, name: file.name, type: "audio", size: file.size, localUrl, transcription: text, segments, audioDuration: samples.length / rate };
+      } catch (err) {
+        console.warn("Audio sin transcripción:", err);
+        att = { id, name: file.name, type: "audio", size: file.size, localUrl };
+      }
+    }
+    else { URL.revokeObjectURL(localUrl); continue; }
+
+    newEvidences.push(att);
+  }
+
+  setReadingFiles(false);
+  setProcessStatus("");
+  if (newEvidences.length === 0) return;
+
+  // Estado local inmediato (con localUrl, reproduce YA)
+  let hist = sessionHistory.map(it =>
+    it.id === taskId ? { ...it, evidences: [...(it.evidences || []), ...newEvidences] } : it
+  );
+  setSessionHistory(hist);
+
+  // Subida a la nube: TODOS los tipos, sin borrar localUrl
+  if (saveStatus === "saved" && sessionIdRef.current) {
+    setSaveStatus("saving");
+    try {
+      const uploaded: Attachment[] = [];
+      for (let i = 0; i < newEvidences.length; i++) {
+        const att = newEvidences[i];
+        try {
+          const blob = await (await fetch(att.localUrl!)).blob();
+          const b2Key = await uploadSupportingFile(att, sessionIdRef.current, Date.now() + i, blob);
+          const url = await getFileUrl(b2Key);
+          uploaded.push({ ...att, b2Key, url }); // conserva localUrl + url
+        } catch (err) {
+          console.warn("No se pudo subir", att.name, err);
+          uploaded.push(att);
+        }
+      }
+
+      hist = sessionHistory.map(it =>
+        it.id === taskId
+          ? { ...it, evidences: [...(it.evidences || []).filter(e => !newEvidences.some(n => n.id === e.id)), ...uploaded] }
+          : it
+      );
+      // quita localUrl solo del JSON persistido (no del estado en memoria)
+      const persist = hist.map(it => ({
+        ...it,
+        evidences: it.evidences?.map(({ localUrl, ...rest }) => rest) as Attachment[] | undefined
+      }));
+
+      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, persist, markers);
+      setSessionHistory(hist);
+      setSaveStatus("saved");
+      setToast({ message: "✅ Evidencias guardadas en la nube", type: "success" });
+    } catch (err) {
+      setSaveStatus("error");
+      showError("No se pudieron subir las evidencias", err);
+    }
+  }
+};
+
+const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
+  // Actualizar estado local
+  const updatedHistory = sessionHistory.map(item => 
+    item.id === taskId ? { ...item, evidences: item.evidences?.filter(e => e.id !== evidenceId) } : item
+  );
+  setSessionHistory(updatedHistory);
+
+  // Sincronizar con la nube si está guardado
+  if (saveStatus === "saved" && sessionIdRef.current) {
+    try {
+      await saveSession(draftTags.split(",").map(t => t.trim()).filter(Boolean), attachments, updatedHistory, markers);
+      setToast({ message: "🗑️ Evidencia eliminada", type: 'success' });
+    } catch (err) {
+      showError("No se pudo actualizar la tarea", err);
+    }
+  }
+};*/
 
   // ═════════════════════════════════════════════════════════════════════════
   // DICTADO
@@ -2134,25 +2621,81 @@ const res = await fetch("/api/quiz", {
                           )}
                         </div>
                       )}
-                      {(typeof currentQ.at === "number" || currentQ.ref) && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Fuente</span>
-                          {typeof currentQ.at === "number" && (
-                            <button onClick={() => playSource(currentQ.at!)} className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition">
-                              ▶ Escuchar desde {fmt(currentQ.at)}
-                            </button>
-                          )}
-                          {currentQ.ref && parseAndValidateCitations(currentQ.ref, segments, attachments).map((chunk, i) =>
-                            chunk.type === "text" ? (
-                              chunk.content.trim() ? <span key={`t${i}`} className="text-xs text-zinc-500 italic">"{chunk.content.trim().slice(0, 140)}"</span> : null
-                            ) : (
-                              <button key={`c${i}`} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">
-                                {chunk.label}
-                              </button>
-                            )
-                          )}
-                        </div>
-                      )}
+                      {/* ═══════════════════════════════════════════════════════════════ */}
+                      {/* NUEVA SECCIÓN DE FUENTE VERIFICABLE (BLINDADA Y EN EL LUGAR CORRECTO) */}
+                      {/* ═══════════════════════════════════════════════════════════════ */}
+                      {/* NUEVA SECCIÓN DE FUENTE VERIFICABLE (LEE q.source CORRECTAMENTE) */}
+{currentQ?.source && (
+  <div className="space-y-3 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+    {(() => {
+      const s = currentQ.source!;
+      return (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+              Fuente verificable
+            </span>
+            
+            {/* Botón para saltar al segundo (si es audio/video/clase) */}
+            {(s.kind === "audio" || s.kind === "video" || s.kind === "att_audio" || s.kind === "class") && s.at !== null && (
+              <button 
+                onClick={() => {
+                  if (s.kind === "class" || s.fileName === "Clase Principal") {
+                    playSource(s.at!);
+                  } else {
+                    const att = attachments.find(a => a.name === s.fileName);
+                    if (att) {
+                      setAttachmentModalData({ ...att, _seekTime: s.at, _endTime: (s.at || 0) + 30 } as any);
+                    }
+                  }
+                }} 
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition"
+              >
+                ▶ Escuchar/Ver desde {fmt(s.at!)}
+              </button>
+            )}
+
+            {/* Botón para abrir el modal o ver la cita */}
+            <button 
+              onClick={() => {
+                if (s.kind === "pdf") {
+                  const fakeChunk: ParsedChunk = {
+                    type: 'citation',
+                    kind: 'pdf',
+                    id: s.chunkId,
+                    label: `📄 ${s.fileName}`,
+                    value: attachments.find(a => a.name === s.fileName) || s.fileName,
+                    fragment: {
+                      text: s.quote,
+                      page: s.page ?? 1,
+                      docName: s.fileName
+                    }
+                  };
+                  handleCitationClick(fakeChunk);
+                } else {
+                  const att = attachments.find(a => a.name === s.fileName);
+                  if (att) {
+                    setAttachmentModalData({ ...att, _seekTime: s.at ?? 0, _endTime: (s.at ?? 0) + 30 } as any);
+                  }
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 transition"
+            >
+              📖 Ver en "{s.fileName}"
+            </button>
+          </div>
+          
+          {/* Muestra la cita textual exacta */}
+          <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-900/50 border border-zinc-100 dark:border-zinc-800">
+            <p className="text-xs text-zinc-600 dark:text-zinc-400 italic leading-relaxed">
+              "{s.quote}"
+            </p>
+          </div>
+        </>
+      );
+    })()}
+  </div>
+)}
                       <button onClick={nextQuestion} className={primaryBtn}>{qIndex + 1 === quiz.length ? "Ver resultado" : "Siguiente"}</button>
                     </div>
                   )}
@@ -2278,16 +2821,68 @@ const res = await fetch("/api/quiz", {
                               })()}
                             </div>
                           ) : isLongContent && isExpanded ? (
-                            <div className="px-3 pb-3">
-                              <ScrollArea maxHeight="40vh" dark={isDarkMode} className="pr-1">
-                                <div className={`text-sm whitespace-pre-wrap ${item.type === 'system_update' ? 'text-zinc-500 dark:text-zinc-400' : 'text-zinc-600 dark:text-zinc-400'}`}>
-                                  {contentChunks.map((chunk, i) => chunk.type === 'text' ? (<span key={i}>{chunk.content}</span>) : (
-                                    <button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">{chunk.label}</button>
-                                  ))}
-                                </div>
-                              </ScrollArea>
-                            </div>
-                          ) : item.type === 'system_update' ? (
+  <div className="px-3 pb-3 space-y-3">
+    <ScrollArea maxHeight="40vh" dark={isDarkMode} className="pr-1">
+      <div className={`text-sm whitespace-pre-wrap ${item.type === 'system_update' ? 'text-zinc-500 dark:text-zinc-400' : 'text-zinc-600 dark:text-zinc-400'}`}>
+        {contentChunks.map((chunk, i) => chunk.type === 'text' ? (<span key={i}>{chunk.content}</span>) : (
+          <button key={i} onClick={() => handleCitationClick(chunk)} className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition cursor-pointer align-middle">{chunk.label}</button>
+        ))}
+      </div>
+    </ScrollArea>
+
+    {/* ═══════════════════════════════════════════════════════════════ */}
+    {/* SECCIÓN DE EVIDENCIAS (SOLO PARA TAREAS) */}
+    {/* ═══════════════════════════════════════════════════════════════ */}
+    {item.type === 'task' && (
+      <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">Evidencias de la tarea</span>
+          <label className="cursor-pointer inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition">
+            <UploadIcon /> Añadir
+            <input 
+              type="file" 
+              multiple 
+              accept=".pdf, audio/*, video/*, .mid, .midi" 
+              className="hidden" 
+              onChange={(e) => { handleAddTaskEvidence(item.id, e.target.files); e.target.value = ""; }}
+              disabled={readingFiles}
+            />
+          </label>
+        </div>
+        
+        {item.evidences && item.evidences.length > 0 ? (
+          <ul className="space-y-2">
+            {item.evidences.map((ev) => (
+              <li 
+                key={ev.id} 
+                className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/50 border border-zinc-100 dark:border-zinc-800"
+              >
+                <div 
+                  className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer hover:opacity-80 transition"
+                  onClick={() => setAttachmentModalData(ev)}
+                >
+                  <FileIcon type={ev.type} />
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300 truncate">{ev.name}</span>
+                  {ev.b2Key && <span className="text-[10px] text-emerald-600 dark:text-emerald-400" title="Guardado en la nube">☁️</span>}
+                  {!ev.b2Key && saveStatus !== "saving" && <span className="text-[10px] text-amber-500" title="Este archivo no está en la nube: vuelve a añadirlo">⚠️</span>}
+                </div>
+                <button 
+                  onClick={(e) => { e.stopPropagation(); handleRemoveTaskEvidence(item.id, ev.id); }}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition"
+                  title="Eliminar evidencia"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-zinc-400 italic">Sin evidencias adjuntas.</p>
+        )}
+      </div>
+    )}
+  </div>
+)  : item.type === 'system_update' ? (
                             <div className={`px-3 pb-3 text-sm whitespace-pre-wrap text-zinc-500 dark:text-zinc-400`}>
                               {contentChunks.map((chunk, i) => chunk.type === 'text' ? (<span key={i}>{chunk.content}</span>) : null)}
                             </div>
