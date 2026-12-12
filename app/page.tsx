@@ -22,9 +22,11 @@ type QuizQ = {
     kind: "pdf" | "audio" | "video" | "att_audio" | "class";
     fileName: string;
     at: number | null;
-    page?: number | null; // <-- AÑADIDO: Recibe el número de página real
+    page?: number | null;
     quote: string;
     chunkId: string;
+    firstSegIdx?: number | null; // ✅ AÑADIDO: Para saber dónde empezar
+    lastSegIdx?: number | null;  // ✅ AÑADIDO: Para saber dónde detenerse
   };
   ref?: string;
   at?: number | null;
@@ -77,35 +79,31 @@ const MIN_EFFECTIVE_TIME = 10 * 60; // mínimo 10 min para que tenga sentido gra
 // DETECCIÓN DE CAPACIDAD DEL DISPOSITIVO
 // Consumo aprox: ~125 MB por hora de audio procesado (Int16Array mono 16kHz)
 // ═══════════════════════════════════════════════════════════════════════════
-const getMaxRecordingTime = (): number => {
+// AÑADIR: función que considera el tipo de media
+const getMaxRecordingTime = (type: "audio" | "video" = "audio"): number => {
   if (typeof window === 'undefined') return 3 * 3600;
-  
   const ua = navigator.userAgent.toLowerCase();
   const isMobile = /android|iphone|ipad|ipod/.test(ua);
   const isIOS = /iphone|ipad|ipod/.test(ua);
-  const deviceMemory = (navigator as any).deviceMemory; // GB de RAM (solo Chrome/Edge)
+  const deviceMemory = (navigator as any).deviceMemory;
   const cores = navigator.hardwareConcurrency || 2;
-  
-  // Escritorio: 3 horas (conservador, aunque podrían más)
-  if (!isMobile) return 3 * 3600;
-  
-  // iOS: no expone deviceMemory, estimar por cores
+
+  // El video consume ~5x más RAM, reducimos el límite proporcionalmente
+  const videoFactor = type === "video" ? 0.2 : 1;
+
+  if (!isMobile) return Math.floor(3 * 3600 * videoFactor);
   if (isIOS) {
-    if (cores >= 6) return 2 * 3600;     // iPhone reciente (13, 14, 15)
-    if (cores >= 4) return 90 * 60;      // iPhone medio (11, 12, SE 2)
-    return 75 * 60;                       // iPhone antiguo
+    if (cores >= 6) return Math.floor(2 * 3600 * videoFactor);
+    if (cores >= 4) return Math.floor(90 * 60 * videoFactor);
+    return Math.floor(75 * 60 * videoFactor);
   }
-  
-  // Android: basado en deviceMemory
   if (deviceMemory !== undefined) {
-    if (deviceMemory <= 2) return 45 * 60;   // gama baja (2 GB RAM)
-    if (deviceMemory <= 4) return 75 * 60;   // gama media-baja
-    if (deviceMemory <= 6) return 105 * 60;  // gama media
-    return 2 * 3600;                          // gama alta (8+ GB)
+    if (deviceMemory <= 2) return Math.floor(45 * 60 * videoFactor);
+    if (deviceMemory <= 4) return Math.floor(75 * 60 * videoFactor);
+    if (deviceMemory <= 6) return Math.floor(105 * 60 * videoFactor);
+    return Math.floor(2 * 3600 * videoFactor);
   }
-  
-  // Fallback Android sin deviceMemory (Firefox, navegadores antiguos)
-  return 60 * 60;
+  return Math.floor(60 * 60 * videoFactor);
 };
 
 const MAX_RECORDING_TIME = getMaxRecordingTime();
@@ -128,6 +126,8 @@ if (typeof window !== 'undefined' && process.env.NODE_ENV === 'development') {
   console.log(`  - deviceMemory: ${(navigator as any).deviceMemory || 'no disponible'} GB`);
   console.log(`  - cores: ${navigator.hardwareConcurrency || 'desconocido'}`);
 }
+
+
 
 
 
@@ -231,6 +231,8 @@ function Waveform({ peaks, version, duration, currentTime, markers, activeId, on
   const ref = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   const total = duration > 0 ? duration : peaks.length * PEAK_STEP || 1;
+
+  
 
   useEffect(() => {
     const c = ref.current; if (!c || typeof ResizeObserver === "undefined") return;
@@ -409,6 +411,11 @@ function HomeInner() {
     try { localStorage.setItem("theme", isDarkMode ? "dark" : "light"); } catch {}
   }, [isDarkMode, themeReady]);
 
+  const [mediaType, setMediaType] = useState<"audio" | "video">("audio");
+  const [effectiveMaxSeconds, setEffectiveMaxSeconds] = useState(getMaxRecordingTime("audio") - SAFETY_MARGIN);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+
   // ── Grabación y audio ──────────────────────────────────────────────────────
   const [isRecording, setIsRecording] = useState(false);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
@@ -464,7 +471,6 @@ function HomeInner() {
   const [quiz, setQuiz] = useState<QuizQ[]>([]);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
   const [qIndex, setQIndex] = useState(0);
-  const [quizCount, setQuizCount] = useState(5);
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState("");
   const quizReqRef = useRef(0);
@@ -520,6 +526,8 @@ function HomeInner() {
   const supportingFilesRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+
+  
 
   const peaksRef = useRef<number[]>([]);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -614,6 +622,21 @@ function HomeInner() {
   // ═════════════════════════════════════════════════════════════════════════
   // EFECTOS GENERALES
   // ═════════════════════════════════════════════════════════════════════════
+
+  useEffect(() => {
+    const maxRec = getMaxRecordingTime(mediaType);
+    const safe = Math.max(MIN_EFFECTIVE_TIME, maxRec - SAFETY_MARGIN);
+    setEffectiveMaxSeconds(safe);
+  }, [mediaType]);
+
+  
+useEffect(() => {
+  const maxRec = getMaxRecordingTime(mediaType);
+  const safe = Math.max(MIN_EFFECTIVE_TIME, maxRec - SAFETY_MARGIN);
+  setEffectiveMaxSeconds(safe);
+}, [mediaType]); 
+
+
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
   useEffect(() => { return () => { if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel(); }; }, []);
 
@@ -1082,7 +1105,7 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
     const safeHistory = history.map(item => item.evidences ? { ...item, evidences: item.evidences.map(withoutLocalUrl) } : item);
     const res = await fetch("/api/storage/session", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: sessionIdRef.current, title: titleRef.current, createdAt: createdAtRef.current, audioKey: audioKeyRef.current, audioType: audioTypeRef.current, duration: durationRef.current, peaks: peaksRef.current.map((p) => Math.round(p * 100)), transcription: transcriptRef.current.text, segments: transcriptRef.current.segments, tags, attachments: safeAttachments, history: safeHistory, markers: savedMarkers }),
+      body: JSON.stringify({ id: sessionIdRef.current, title: titleRef.current, createdAt: createdAtRef.current, audioKey: audioKeyRef.current, audioType: audioTypeRef.current, mediaType, duration: durationRef.current, peaks: peaksRef.current.map((p) => Math.round(p * 100)), transcription: transcriptRef.current.text, segments: transcriptRef.current.segments, tags, attachments: safeAttachments, history: safeHistory, markers: savedMarkers }),
     });
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || "No se pudo guardar."); }
   };
@@ -1109,15 +1132,21 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
     if (!createdAtRef.current) createdAtRef.current = new Date().toISOString();
     try {
       if (audioBlob && !audioKeyRef.current) {
-        setSaveProgress("Subiendo audio...");
-        const type = audioBlob.type || "application/octet-stream", ext = type.includes("webm") ? "webm" : type.includes("wav") ? "wav" : "bin";
-        const r = await fetch("/api/storage/upload-url", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id, filename: `audio.${ext}`, contentType: type, ext }) });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.error || "No se pudo preparar el audio.");
-        const put = await fetch(d.url, { method: "PUT", headers: { "Content-Type": d.contentType || type }, body: audioBlob });
-        if (!put.ok) throw new Error("La nube rechazó el audio.");
-        audioKeyRef.current = d.key; audioTypeRef.current = type; durationRef.current = audioDuration;
-      }
+  setSaveProgress(mediaType === "video" ? "Subiendo video..." : "Subiendo audio...");
+  const type = audioBlob.type || "application/octet-stream";
+  // ✅ Detecta si es video o audio para ajustar nombre y extensión
+  const isVideo = mediaType === "video" || type.startsWith("video/");
+  const ext = isVideo
+    ? (type.includes("mp4") ? "mp4" : type.includes("webm") ? "webm" : type.includes("mov") ? "mov" : "mp4")
+    : (type.includes("webm") ? "webm" : type.includes("wav") ? "wav" : "bin");
+  const filename = isVideo ? `video.${ext}` : `audio.${ext}`;
+  const r = await fetch("/api/storage/upload-url", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id, filename, contentType: type, ext }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `No se pudo preparar el ${isVideo ? "video" : "audio"}.`);
+  const put = await fetch(d.url, { method: "PUT", headers: { "Content-Type": d.contentType || type }, body: audioBlob });
+  if (!put.ok) throw new Error(`La nube rechazó el ${isVideo ? "video" : "audio"}.`);
+  audioKeyRef.current = d.key; audioTypeRef.current = type; durationRef.current = audioDuration;
+}
       const savedAttachments: Attachment[] = []; const failedUploads: string[] = [];
       for (let i = 0; i < attachments.length; i++) {
         const att = attachments[i];
@@ -1232,6 +1261,8 @@ const openSession = async (id: string) => {
   } finally { 
     setOpeningId(""); 
   }
+
+  setMediaType("audio"); // Reset por defecto
 };
 
   const deleteSession = async (id: string) => {
@@ -1256,42 +1287,176 @@ const openSession = async (id: string) => {
     finally { setPreparing(false); }
   };
 
-  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; if (audioInputRef.current) audioInputRef.current.value = ""; if (!file) return;
-    resetRecording(); setAudioBlob(file); setAudioUrl(URL.createObjectURL(file));
-    const defaultTitle = file.name.replace(/\.[^/.]+$/, "");
-    if (!titleRef.current) titleRef.current = defaultTitle; if (!draftName) setDraftName(defaultTitle);
+  const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: "audio" | "video") => {
+  const file = e.target.files?.[0]; 
+  if (!file) return;
+  if (type === "audio" && audioInputRef.current) audioInputRef.current.value = "";
+  if (type === "video" && videoInputRef.current) videoInputRef.current.value = "";
+  
+  resetRecording(); 
+  setMediaType(type); // ✅ Guardar el tipo
+  setAudioBlob(file); 
+  setAudioUrl(URL.createObjectURL(file));
+  
+  const defaultTitle = file.name.replace(/\.[^/.]+$/, "");
+  if (!titleRef.current) titleRef.current = defaultTitle; 
+  if (!draftName) setDraftName(defaultTitle);
+  
+  if (type === "video") {
+    setPreparing(true);
+    try {
+      setProcessStatus("Extrayendo audio del video...");
+      const { samples, rate, duration } = await extractAudioFromVideo(file);
+      if (duration > MAX_UPLOAD_SECONDS) throw new Error(`Este video dura ${fmt(duration)}. El máximo es 2 horas.`);
+      const peaks = computePeaks(samples, rate);
+      samplesRef.current = { samples, rate }; 
+      peaksRef.current = peaks; 
+      planRef.current = planChunks(peaks, duration); 
+      resultsRef.current = [];
+      setAudioDuration(duration); 
+      setPeaksVersion((v) => v + 1); 
+      setProgress({ done: 0, total: planRef.current.length }); 
+      setAudioReady(true);
+    } catch (err) {
+      setPrepareError(err instanceof Error ? err.message : "No pude procesar este video.");
+    } finally {
+      setPreparing(false);
+      setProcessStatus("");
+    }
+  } else {
     await prepareAudio(file, true);
-  };
+  }
+};
 
   const startRecording = async () => {
-    if (health && !health.groq) {
-      const ok = await modal.confirm({ title: "Transcripción no disponible", message: "El servicio no responde ahora. Puedes grabar y transcribir más tarde.", confirmText: "Grabar de todos modos", variant: "warning" });
-      if (!ok) return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
-      mediaRecorderRef.current = mediaRecorder; chunksRef.current = []; peaksRef.current = []; setPeaksVersion(0);
-      setMarkers([]); setActiveId(null); setCurrentTime(0); setAudioDuration(0); setSegments([]); setTranscribeError(""); setPrepareError(""); setMicLost(false);
-      stream.getAudioTracks()[0]?.addEventListener("ended", () => { setMicLost(true); stopRecording(); });
-      const ctx = new AudioContext(); audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(stream); const analyser = ctx.createAnalyser(); analyser.fftSize = 1024; source.connect(analyser);
+  if (health && !health.groq) {
+    const ok = await modal.confirm({ 
+      title: "Transcripción no disponible", 
+      message: "El servicio no responde ahora. Puedes grabar y transcribir más tarde.", 
+      confirmText: "Grabar de todos modos", 
+      variant: "warning" 
+    });
+    if (!ok) return;
+  }
+  try {
+    // ✅ CAMBIO CLAVE: pedir video si el modo lo requiere
+    const constraints: MediaStreamConstraints = mediaType === "video"
+      ? { audio: true, video: { width: 1280, height: 720, frameRate: 24 } }
+      : { audio: true };
+    
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    
+    // Para video, usamos un mimeType más compatible
+    const mimeType = mediaType === "video" 
+      ? (MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus' : 'video/webm')
+      : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm');
+    
+    const mediaRecorder = new MediaRecorder(stream, { 
+      audioBitsPerSecond: mediaType === "video" ? 128000 : 24000,
+      mimeType 
+    });
+    
+    mediaRecorderRef.current = mediaRecorder; 
+    chunksRef.current = []; 
+    peaksRef.current = []; 
+    setPeaksVersion(0);
+    setMarkers([]); setActiveId(null); setCurrentTime(0); setAudioDuration(0); 
+    setSegments([]); setTranscribeError(""); setPrepareError(""); setMicLost(false);
+    
+    stream.getTracks().forEach(t => {
+      if (t.kind === "audio") {
+        t.addEventListener("ended", () => { setMicLost(true); stopRecording(); });
+      }
+    });
+
+    // Para video, NO necesitamos el analyser de audio para los peaks en vivo
+    // (los mostraremos después de extraer el audio). Para audio, sí.
+    if (mediaType === "audio") {
+      const ctx = new AudioContext(); 
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream); 
+      const analyser = ctx.createAnalyser(); 
+      analyser.fftSize = 1024; 
+      source.connect(analyser);
       const buf = new Uint8Array(analyser.fftSize);
-      peakTimerRef.current = setInterval(() => { analyser.getByteTimeDomainData(buf); let dev = 0; for (let i = 0; i < buf.length; i++) dev = Math.max(dev, Math.abs(buf[i] - 128) / 128); peaksRef.current.push(Math.min(1, dev * 3)); setPeaksVersion((v) => v + 1); }, 200);
-      mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
-      mediaRecorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: mediaRecorder.mimeType || "audio/webm" });
-        setAudioBlob(blob); setAudioUrl(URL.createObjectURL(blob)); setTranscription("");
-        stream.getTracks().forEach((t) => t.stop()); if (peakTimerRef.current) clearInterval(peakTimerRef.current); audioCtxRef.current?.close();
-        const defaultTitle = generateDefaultTitle(); if (!titleRef.current) titleRef.current = defaultTitle; if (!draftName) setDraftName(defaultTitle);
+      peakTimerRef.current = setInterval(() => { 
+        analyser.getByteTimeDomainData(buf); 
+        let dev = 0; 
+        for (let i = 0; i < buf.length; i++) dev = Math.max(dev, Math.abs(buf[i] - 128) / 128); 
+        peaksRef.current.push(Math.min(1, dev * 3)); 
+        setPeaksVersion((v) => v + 1); 
+      }, 200);
+    }
+
+    mediaRecorder.ondataavailable = (e) => { 
+      if (e.data.size > 0) chunksRef.current.push(e.data); 
+    };
+    
+    mediaRecorder.onstop = async () => {
+      const blob = new Blob(chunksRef.current, { type: mediaRecorder.mimeType || (mediaType === "video" ? "video/webm" : "audio/webm") });
+      
+      if (mediaType === "video") {
+        // Para video: mostrar preview en el <video> Y extraer audio para peaks/transcripción
+        const videoUrl = URL.createObjectURL(blob);
+        setAudioUrl(videoUrl); // Reutilizamos audioUrl para la URL del blob (funciona igual en <video>)
+        setAudioBlob(blob);
+        setTranscription("");
+        
+        // Extraer audio para análisis
+        try {
+          setProcessStatus("Extrayendo audio del video...");
+          const { samples, rate, duration } = await extractAudioFromVideo(blob as any);
+          const peaks = computePeaks(samples, rate);
+          samplesRef.current = { samples, rate }; 
+          peaksRef.current = peaks; 
+          planRef.current = planChunks(peaks, duration); 
+          resultsRef.current = [];
+          setAudioDuration(duration); 
+          setPeaksVersion((v) => v + 1); 
+          setProgress({ done: 0, total: planRef.current.length }); 
+          setAudioReady(true);
+        } catch (err) {
+          console.error("Error extrayendo audio del video:", err);
+          setPrepareError("No se pudo procesar el audio del video.");
+        }
+      } else {
+        // Flujo de audio actual (sin cambios)
+        setAudioBlob(blob); 
+        setAudioUrl(URL.createObjectURL(blob)); 
+        setTranscription("");
         prepareAudio(blob, false);
-      };
-      mediaRecorder.start(10000); setIsRecording(true); setRecordingTime(0); startTimeRef.current = Date.now();
-      timerRef.current = setInterval(() => { const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000); setRecordingTime(elapsed); if (elapsed >= MAX_SECONDS) stopRecording(); }, 1000);
-      try { wakeRef.current = await (navigator as any).wakeLock?.request("screen"); } catch {}
-    } catch { await modal.alert({ title: "Micrófono no disponible", message: "Concede los permisos necesarios.", variant: "danger" }); }
-  };
+      }
+      
+      stream.getTracks().forEach((t) => t.stop()); 
+      if (peakTimerRef.current) clearInterval(peakTimerRef.current); 
+      audioCtxRef.current?.close();
+      
+      const defaultTitle = generateDefaultTitle(); 
+      if (!titleRef.current) titleRef.current = defaultTitle; 
+      if (!draftName) setDraftName(defaultTitle);
+    };
+    
+    mediaRecorder.start(mediaType === "video" ? 5000 : 10000); // Video: chunks más frecuentes
+    setIsRecording(true); 
+    setRecordingTime(0); 
+    startTimeRef.current = Date.now();
+    
+    timerRef.current = setInterval(() => { 
+      const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000); 
+      setRecordingTime(elapsed); 
+      if (elapsed >= effectiveMaxSeconds) stopRecording(); 
+    }, 1000);
+    
+    try { wakeRef.current = await (navigator as any).wakeLock?.request("screen"); } catch {}
+  } catch (err) {
+    console.error(err);
+    await modal.alert({ 
+      title: mediaType === "video" ? "Cámara no disponible" : "Micrófono no disponible", 
+      message: "Concede los permisos necesarios.", 
+      variant: "danger" 
+    }); 
+  }
+};
 
   const stopRecording = () => {
     const mr = mediaRecorderRef.current; if (mr && mr.state !== "inactive") mr.stop();
@@ -1326,23 +1491,90 @@ const openSession = async (id: string) => {
   // ═════════════════════════════════════════════════════════════════════════
   // REPRODUCCIÓN PRINCIPAL
   // ═════════════════════════════════════════════════════════════════════════
-  const onLoadedMetadata = () => { const a = audioRef.current; if (a && a.duration === Infinity) { a.currentTime = 1e101; const fix = () => { a.removeEventListener("timeupdate", fix); a.currentTime = 0; }; a.addEventListener("timeupdate", fix); } };
-  const togglePlay = () => { const a = audioRef.current; if (!a) return; if (a.paused) a.play().catch(() => {}); else a.pause(); };
-  const seekTo = (t: number) => { const a = audioRef.current; if (!a) return; queueRef.current = []; activeRef.current = null; setActiveId(null); a.currentTime = Math.max(0, t); setCurrentTime(a.currentTime); };
-  const startMarker = (m: Marker) => { const a = audioRef.current; if (!a) return; activeRef.current = m; setActiveId(m.id); a.currentTime = m.start; a.play().catch(() => {}); };
+
+  
+  
   const playMarker = (m: Marker) => { queueRef.current = []; startMarker(m); };
   const playAllMarkers = () => { if (markers.length === 0) return; queueRef.current = markers.slice(1); startMarker(markers[0]); };
-  const stopPlayback = () => { queueRef.current = []; activeRef.current = null; setActiveId(null); targetEndTimeRef.current = null; audioRef.current?.pause(); };
+  
+    // Helper para obtener el elemento activo
+const getActiveMediaElement = () => mediaType === "video" ? videoRef.current : audioRef.current;
 
-  const onTimeUpdate = () => {
-    const a = audioRef.current; if (!a) return; setCurrentTime(a.currentTime);
-    if (targetEndTimeRef.current !== null && a.currentTime >= targetEndTimeRef.current) { a.pause(); targetEndTimeRef.current = null; setIsPlaying(false); return; }
-    const m = activeRef.current;
-    if (m && a.currentTime >= m.end) { const next = queueRef.current.shift(); if (next) startMarker(next); else { activeRef.current = null; setActiveId(null); a.pause(); } }
-  };
+const onLoadedMetadata = () => { 
+  const a = audioRef.current; 
+  if (a && a.duration === Infinity) { 
+    a.currentTime = 1e101; 
+    const fix = () => { a.removeEventListener("timeupdate", fix); a.currentTime = 0; }; 
+    a.addEventListener("timeupdate", fix); 
+  } 
+};
 
-  const playSegment = (segment: Segment) => { const a = audioRef.current; if (!a) return; targetEndTimeRef.current = segment.end; a.currentTime = segment.start; setCurrentTime(segment.start); a.play().catch(() => {}); };
+const onTimeUpdate = () => {
+  const a = audioRef.current; 
+  if (!a) return; 
+  setCurrentTime(a.currentTime);
+  
+  if (targetEndTimeRef.current !== null && a.currentTime >= targetEndTimeRef.current) { 
+    a.pause(); 
+    targetEndTimeRef.current = null; 
+    setIsPlaying(false); 
+    return; 
+  }
+  
+  const m = activeRef.current;
+  if (m && a.currentTime >= m.end) { 
+    const next = queueRef.current.shift(); 
+    if (next) startMarker(next); 
+    else { activeRef.current = null; setActiveId(null); a.pause(); } 
+  }
+};
 
+
+
+const togglePlay = () => { 
+  const el = getActiveMediaElement(); 
+  if (!el) return; 
+  if (el.paused) el.play().catch(() => {}); 
+  else el.pause(); 
+};
+
+const seekTo = (t: number) => { 
+  const el = getActiveMediaElement(); 
+  if (!el) return; 
+  queueRef.current = []; 
+  activeRef.current = null; 
+  setActiveId(null); 
+  el.currentTime = Math.max(0, t); 
+  setCurrentTime(el.currentTime); 
+};
+
+const startMarker = (m: Marker) => { 
+  const el = getActiveMediaElement(); 
+  if (!el) return; 
+  activeRef.current = m; 
+  setActiveId(m.id); 
+  el.currentTime = m.start; 
+  el.play().catch(() => {}); 
+};
+
+const stopPlayback = () => { 
+  queueRef.current = []; 
+  activeRef.current = null; 
+  setActiveId(null); 
+  targetEndTimeRef.current = null; 
+  getActiveMediaElement()?.pause(); 
+};
+
+const playSegment = (segment: Segment) => { 
+  const el = getActiveMediaElement(); 
+  if (!el) return; 
+  targetEndTimeRef.current = segment.end; 
+  el.currentTime = segment.start; 
+  setCurrentTime(segment.start); 
+  el.play().catch(() => {}); 
+};
+  
+  
   // ═════════════════════════════════════════════════════════════════════════
   // TRANSCRIPCIÓN
   // ═════════════════════════════════════════════════════════════════════════
@@ -1593,15 +1825,15 @@ await Promise.all([worker(), worker()]);
     
     // FIX #3: citas AUDIO = segmentos de la grabación principal → reproducir aquí
     if (chunk.kind === 'audio') {
-      const seg = chunk.value as Segment;
-      const a = audioRef.current;
-      if (!a) return;
-      targetEndTimeRef.current = seg.end;
-      a.currentTime = seg.start;
-      setCurrentTime(seg.start);
-      a.play().catch(() => {});
-      return;
-    }
+  const seg = chunk.value as Segment;
+  const el = mediaType === "video" ? videoRef.current : audioRef.current;
+  if (!el) return;
+  targetEndTimeRef.current = seg.end;
+  el.currentTime = seg.start;
+  setCurrentTime(seg.start);
+  el.play().catch(() => {});
+  return;
+}
     
     if (chunk.kind === 'pdf' && chunk.fragment) {
       const allPdfCitations = parsedCitations.filter(c => c.type === 'citation' && c.kind === 'pdf' && c.fragment) as ParsedChunk[];
@@ -1682,7 +1914,6 @@ const res = await fetch("/api/quiz", {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({
     topic: customPrompt.trim(),
-    count: quizCount,
     transcription: hasSeg ? "" : transcription,
     segments: hasSeg ? segments : [],
     documents: pdfTexts,
@@ -2335,47 +2566,265 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
               </div>
             )}
             {!isRecording && !audioUrl && (
-              <div className="flex flex-col items-center gap-5 py-10 sm:py-14">
-                <div className="relative">
-                  <span className="absolute inset-0 animate-ping rounded-full bg-red-500/20 motion-reduce:hidden" style={{ animationDuration: "2.8s" }} />
-                  <button onClick={startRecording} className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-red-600 text-white shadow-xl shadow-red-600/25 transition hover:scale-105 hover:bg-red-700 active:scale-95 ${focusRing}`} aria-label="Grabar"><MicIcon size={34} /></button>
-                </div>
-                <div className="space-y-1 text-center">
-                  <p className="text-base font-medium">Grabar nueva sesión</p>
-                  <p className="text-sm text-zinc-500">Hasta {formatDuration(MAX_SECONDS)} de audio</p>
-                </div>
-                <button onClick={() => audioInputRef.current?.click()} className={`inline-flex h-11 items-center gap-2 rounded-full border border-zinc-200 px-5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 ${focusRing}`}><UploadIcon /> Subir audio principal</button>
-                <input ref={audioInputRef} type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac" hidden onChange={handleAudioUpload} />
-              </div>
-            )}
+  <div className="flex flex-col items-center gap-5 py-10 sm:py-14">
+    {/* ✅ NUEVO: Selector de tipo de media */}
+    <div className="flex gap-2 rounded-full bg-zinc-100 p-1 dark:bg-zinc-900">
+      <button
+        onClick={() => setMediaType("audio")}
+        className={`flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition ${
+          mediaType === "audio" 
+            ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300" 
+            : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+        }`}
+      >
+        <MicIcon size={16} /> Audio
+      </button>
+      <button
+        onClick={() => setMediaType("video")}
+        className={`flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition ${
+          mediaType === "video" 
+            ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300" 
+            : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+        }`}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <polygon points="23 7 16 12 23 17 23 7" />
+          <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+        </svg>
+        Video
+      </button>
+    </div>
+
+    {/* Botón de grabar (icono cambia según el tipo) */}
+    <div className="relative">
+      <span className="absolute inset-0 animate-ping rounded-full bg-red-500/20 motion-reduce:hidden" style={{ animationDuration: "2.8s" }} />
+      <button 
+        onClick={startRecording} 
+        className={`relative flex h-24 w-24 items-center justify-center rounded-full bg-red-600 text-white shadow-xl shadow-red-600/25 transition hover:scale-105 hover:bg-red-700 active:scale-95 ${focusRing}`} 
+        aria-label={`Grabar ${mediaType}`}
+      >
+        {mediaType === "video" ? (
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="23 7 16 12 23 17 23 7" />
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+          </svg>
+        ) : (
+          <MicIcon size={34} />
+        )}
+      </button>
+    </div>
+    
+    <div className="space-y-1 text-center">
+      <p className="text-base font-medium">
+        Grabar nueva {mediaType === "video" ? "sesión en video" : "sesión de audio"}
+      </p>
+      <p className="text-sm text-zinc-500">Hasta {formatDuration(effectiveMaxSeconds)} de {mediaType}</p>
+    </div>
+    
+    {/* Botones de subida (uno para cada tipo) */}
+    <div className="flex flex-wrap justify-center gap-2">
+      <button 
+        onClick={() => audioInputRef.current?.click()} 
+        className={`inline-flex h-11 items-center gap-2 rounded-full border px-5 text-sm font-medium transition ${
+          mediaType === "audio" 
+            ? "border-violet-400 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/40 dark:text-violet-300" 
+            : "border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+        } ${focusRing}`}
+      >
+        <UploadIcon /> Subir audio
+      </button>
+      <button 
+        onClick={() => videoInputRef.current?.click()} 
+        className={`inline-flex h-11 items-center gap-2 rounded-full border px-5 text-sm font-medium transition ${
+          mediaType === "video" 
+            ? "border-violet-400 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/40 dark:text-violet-300" 
+            : "border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+        } ${focusRing}`}
+      >
+        <UploadIcon /> Subir video
+      </button>
+    </div>
+    
+    <input 
+      ref={audioInputRef} 
+      type="file" 
+      accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac" 
+      hidden 
+      onChange={(e) => handleMediaUpload(e, "audio")} 
+    />
+    <input 
+      ref={videoInputRef} 
+      type="file" 
+      accept="video/*,.mp4,.webm,.mov,.mkv" 
+      hidden 
+      onChange={(e) => handleMediaUpload(e, "video")} 
+    />
+  </div>
+)}
             {!isRecording && audioUrl && (
-              <div className="space-y-5">
-                <div className="mb-2 flex items-center justify-between">
-                  <h2 className="text-lg font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-4">{titleRef.current || draftName || "Sesión sin nombre"}</h2>
-                </div>
-                <div className="rounded-3xl bg-zinc-50 p-4 dark:bg-zinc-900/60 sm:p-5">
-                  <div className="flex items-center gap-3 sm:gap-4">
-                    <button onClick={togglePlay} className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 ${focusRing}`} aria-label={isPlaying ? "Pausar" : "Reproducir"}>{isPlaying ? <PauseIcon /> : <PlayIcon />}</button>
-                    <div className="min-w-0 flex-1"><Waveform peaks={peaksRef.current} version={peaksVersion} duration={audioDuration} currentTime={currentTime} markers={markers} activeId={activeId} onSeek={seekTo} dark={isDarkMode} /></div>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between">
-                    <span className="flex items-center gap-3">
-                      <span className="font-mono text-xs tabular-nums text-zinc-500">{fmt(currentTime)} / {fmt(audioDuration)}</span>
-                      {saveStatus === "saving" && <span className="text-xs text-zinc-500">{saveProgress || "Guardando…"}</span>}
-                      {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
-                      {saveStatus === "error" && (<button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>Reintentar</button>)}
-                    </span>
-                    {saveStatus !== "saved" && (<button onClick={async () => { if (await confirmExitIfNeeded()) resetRecording(); }} className={linkBtn}>Empezar de nuevo</button>)}
-                  </div>
-                </div>
-                <audio ref={audioRef} src={audioUrl} hidden onLoadedMetadata={onLoadedMetadata} onTimeUpdate={onTimeUpdate} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onEnded={() => setIsPlaying(false)} />
-                {preparing && (<div className="flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400"><Spinner /><span>Preparando audio...</span></div>)}
-                {prepareError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{prepareError}</p>}
-                {audioReady && saveStatus === "idle" && (<button onClick={handleInitiateSave} className={primaryBtn}>💾 Guardar y Nombrar Sesión</button>)}
-                {audioReady && !transcription && !isProcessing && (<button onClick={transcribeAudio} className={primaryBtn}>{progress.done > 0 ? "Continuar transcripción" : "Transcribir sesión"}</button>)}
-                {transcribeError && <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{transcribeError}</p>}
-              </div>
+  <div className="space-y-5">
+    <div className="mb-2 flex items-center justify-between">
+      <h2 className="text-lg font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-4">
+        {titleRef.current || draftName || "Sesión sin nombre"}
+      </h2>
+      {mediaType === "video" && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+          🎬 Video
+        </span>
+      )}
+    </div>
+
+    <div className="rounded-3xl bg-zinc-50 p-4 dark:bg-zinc-900/60 sm:p-5">
+      {/* ✅ VIDEO: visible cuando es video */}
+      {mediaType === "video" ? (
+        <div className="space-y-4">
+          <div className="overflow-hidden rounded-2xl bg-black shadow-lg">
+            <video
+              ref={videoRef}
+              src={audioUrl}
+              className="aspect-video w-full"
+              controls
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={() => {
+                const v = videoRef.current;
+                if (v && v.duration === Infinity) {
+                  v.currentTime = 1e101;
+                  const fix = () => { v.removeEventListener("timeupdate", fix); v.currentTime = 0; };
+                  v.addEventListener("timeupdate", fix);
+                }
+              }}
+              onTimeUpdate={() => {
+                const v = videoRef.current;
+                if (!v) return;
+                setCurrentTime(v.currentTime);
+                if (targetEndTimeRef.current !== null && v.currentTime >= targetEndTimeRef.current) {
+                  v.pause();
+                  targetEndTimeRef.current = null;
+                  setIsPlaying(false);
+                  return;
+                }
+                const m = activeRef.current;
+                if (m && v.currentTime >= m.end) {
+                  const next = queueRef.current.shift();
+                  if (next) startMarker(next);
+                  else { activeRef.current = null; setActiveId(null); v.pause(); }
+                }
+              }}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onEnded={() => setIsPlaying(false)}
+            />
+          </div>
+          {/* Controles sincronizados para video */}
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
+                {fmt(currentTime)} / {fmt(audioDuration)}
+              </span>
+              {saveStatus === "saving" && <span className="text-xs text-zinc-500">{saveProgress || "Guardando…"}</span>}
+              {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
+              {saveStatus === "error" && (
+                <button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>
+                  Reintentar
+                </button>
+              )}
+            </span>
+            {saveStatus !== "saved" && (
+              <button onClick={async () => { if (await confirmExitIfNeeded()) resetRecording(); }} className={linkBtn}>
+                Empezar de nuevo
+              </button>
             )}
+          </div>
+        </div>
+      ) : (
+        /* ✅ AUDIO: waveform + botón play (como estaba antes) */
+        <div className="space-y-3">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <button
+              onClick={togglePlay}
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 ${focusRing}`}
+              aria-label={isPlaying ? "Pausar" : "Reproducir"}
+            >
+              {isPlaying ? <PauseIcon /> : <PlayIcon />}
+            </button>
+            <div className="min-w-0 flex-1">
+              <Waveform
+                peaks={peaksRef.current}
+                version={peaksVersion}
+                duration={audioDuration}
+                currentTime={currentTime}
+                markers={markers}
+                activeId={activeId}
+                onSeek={seekTo}
+                dark={isDarkMode}
+              />
+            </div>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
+                {fmt(currentTime)} / {fmt(audioDuration)}
+              </span>
+              {saveStatus === "saving" && <span className="text-xs text-zinc-500">{saveProgress || "Guardando…"}</span>}
+              {saveStatus === "saved" && <span className="text-xs text-emerald-600 dark:text-emerald-400">Guardada ✓</span>}
+              {saveStatus === "error" && (
+                <button onClick={() => { setSaveStatus("idle"); handleInitiateSave(); }} className={`${linkBtn} !text-amber-700 dark:!text-amber-300`}>
+                  Reintentar
+                </button>
+              )}
+            </span>
+            {saveStatus !== "saved" && (
+              <button onClick={async () => { if (await confirmExitIfNeeded()) resetRecording(); }} className={linkBtn}>
+                Empezar de nuevo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+
+    {/* ✅ Elementos de reproducción (solo uno activo según el tipo) */}
+    {mediaType === "video" ? (
+      <video ref={videoRef} src={audioUrl} hidden />
+    ) : (
+      <audio
+        ref={audioRef}
+        src={audioUrl}
+        hidden
+        onLoadedMetadata={onLoadedMetadata}
+        onTimeUpdate={onTimeUpdate}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onEnded={() => setIsPlaying(false)}
+      />
+    )}
+
+    {/* ✅ Botones UNA SOLA VEZ (para ambos tipos) */}
+    {preparing && (
+      <div className="flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+        <Spinner />
+        <span>Preparando {mediaType === "video" ? "video" : "audio"}...</span>
+      </div>
+    )}
+    {prepareError && (
+      <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{prepareError}</p>
+    )}
+    {audioReady && saveStatus === "idle" && (
+      <button onClick={handleInitiateSave} className={primaryBtn}>
+        💾 Guardar y Nombrar Sesión
+      </button>
+    )}
+    {audioReady && !transcription && !isProcessing && (
+      <button onClick={transcribeAudio} className={primaryBtn}>
+        {progress.done > 0 ? "Continuar transcripción" : "Transcribir sesión"}
+      </button>
+    )}
+    {transcribeError && (
+      <p className="text-center text-sm leading-snug text-red-600 dark:text-red-400">{transcribeError}</p>
+    )}
+  </div>
+)}
           </section>
           {showSaveModal && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
@@ -2458,12 +2907,7 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
                   return (<button key={m.id} role="tab" aria-selected={active} onClick={() => !disabled && selectMode(m.id)} disabled={disabled} className={`h-10 rounded-full text-[13px] font-medium transition sm:text-sm ${focusRing} ${active ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300" : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"} ${disabled ? "cursor-not-allowed opacity-40" : ""}`}>{m.label}</button>);
                 })}
               </div>
-              {showQuizConfig && (
-                <div className="flex items-center justify-between gap-3 px-1">
-                  <span className="text-sm text-zinc-500">Número de preguntas</span>
-                  <div className="flex gap-2">{[5, 10, 15].map((n) => (<button key={n} onClick={() => setQuizCount(n)} aria-pressed={quizCount === n} className={`h-9 w-11 rounded-full border text-sm font-medium transition ${focusRing} ${quizCount === n ? "border-violet-500 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/40 dark:text-violet-300" : "border-zinc-200 text-zinc-600 hover:border-violet-300 dark:border-zinc-800 dark:text-zinc-400"}`}>{n}</button>))}</div>
-                </div>
-              )}
+              
               {showInput && (
                 <>
                   <div className={`flex items-end gap-1.5 rounded-3xl border bg-white p-2 transition dark:bg-zinc-950 ${dictActive ? "border-red-400 ring-4 ring-red-400/10" : "border-zinc-200 focus-within:border-violet-500 focus-within:ring-4 focus-within:ring-violet-500/10 dark:border-zinc-800"}`}>
@@ -2471,7 +2915,7 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
                     {canDictate && (<button onClick={toggleDictation} disabled={dictState === "busy"} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${focusRing} ${dictActive ? "animate-pulse bg-red-600 text-white" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"} ${dictState === "busy" ? "opacity-60" : ""}`} aria-label="Dictar">{dictState === "busy" ? <Spinner /> : <MicIcon />}</button>)}
                     {mode !== "quiz" && (<button onClick={submit} disabled={!canSubmit} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition hover:bg-violet-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 ${focusRing}`} aria-label="Enviar"><SendIcon /></button>)}
                   </div>
-                  {mode === "quiz" && (<button onClick={submit} disabled={!canSubmit} className={primaryBtn}>Generar {quizCount} preguntas</button>)}
+                  {mode === "quiz" && (<button onClick={submit} disabled={!canSubmit} className={primaryBtn}>Generar preguntas</button>)}
                   {mode !== "quiz" && !customPrompt.trim() && !parsedCitations.length && !resultsVisible && (mode === "answer" || hasSegments) && (
                     <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
                       {suggestions.map((s) => (<button key={s} onClick={() => { setCustomPrompt(s); promptRef.current?.focus(); }} className={`h-9 shrink-0 rounded-full border border-zinc-200 px-4 text-[13px] text-zinc-600 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-violet-800 dark:hover:bg-violet-950/40 dark:hover:text-violet-300 ${focusRing}`}>{s}</button>))}
@@ -2629,6 +3073,26 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
   <div className="space-y-3 pt-3 border-t border-zinc-200 dark:border-zinc-800">
     {(() => {
       const s = currentQ.source!;
+      const att = attachments.find(a => a.name === s.fileName);
+      
+      // ✅ Ahora TypeScript conoce firstSegIdx y lastSegIdx, sin necesidad de "as any"
+      let seekTime = s.at ?? 0;
+      let endTime = (s.at ?? 0) + 30; // Fallback por defecto
+      
+      const firstIdx = s.firstSegIdx ?? null;
+      const lastIdx = s.lastSegIdx ?? firstIdx;
+
+      if (firstIdx !== null && att?.segments && att.segments[firstIdx]) {
+        seekTime = att.segments[firstIdx].start;
+        endTime = (lastIdx !== null && att.segments[lastIdx]) 
+          ? att.segments[lastIdx].end 
+          : (att.segments[firstIdx].end || seekTime + 30);
+      }
+
+      const displayTime = firstIdx !== null && att?.segments?.[firstIdx] 
+        ? att.segments[firstIdx].start 
+        : (s.at || 0);
+
       return (
         <>
           <div className="flex flex-wrap items-center gap-2">
@@ -2636,27 +3100,22 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
               Fuente verificable
             </span>
             
-            {/* Botón para saltar al segundo (si es audio/video/clase) */}
-            {(s.kind === "audio" || s.kind === "video" || s.kind === "att_audio" || s.kind === "class") && s.at !== null && (
-              <button 
+            {(s.kind === "audio" || s.kind === "video" || s.kind === "att_audio" || s.kind === "class") && (s.at !== null || firstIdx !== null) && (
+              <button
                 onClick={() => {
-                  if (s.kind === "class" || s.fileName === "Clase Principal") {
-                    playSource(s.at!);
-                  } else {
-                    const att = attachments.find(a => a.name === s.fileName);
-                    if (att) {
-                      setAttachmentModalData({ ...att, _seekTime: s.at, _endTime: (s.at || 0) + 30 } as any);
-                    }
+                  if (s.kind === "class" || s.fileName === "Clase principal" || s.fileName === "Clase Principal") {
+                    playSource(seekTime);
+                  } else if (att) {
+                    setAttachmentModalData({ ...att, _seekTime: seekTime, _endTime: endTime } as any);
                   }
-                }} 
+                }}
                 className="inline-flex items-center gap-1 rounded-lg bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-700 hover:bg-violet-200 dark:bg-violet-900 dark:text-violet-300 transition"
               >
-                ▶ Escuchar/Ver desde {fmt(s.at!)}
+                ▶ Escuchar/Ver desde {fmt(displayTime)}
               </button>
             )}
-
-            {/* Botón para abrir el modal o ver la cita */}
-            <button 
+            
+            <button
               onClick={() => {
                 if (s.kind === "pdf") {
                   const fakeChunk: ParsedChunk = {
@@ -2664,7 +3123,7 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
                     kind: 'pdf',
                     id: s.chunkId,
                     label: `📄 ${s.fileName}`,
-                    value: attachments.find(a => a.name === s.fileName) || s.fileName,
+                    value: att || s.fileName,
                     fragment: {
                       text: s.quote,
                       page: s.page ?? 1,
@@ -2672,11 +3131,8 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
                     }
                   };
                   handleCitationClick(fakeChunk);
-                } else {
-                  const att = attachments.find(a => a.name === s.fileName);
-                  if (att) {
-                    setAttachmentModalData({ ...att, _seekTime: s.at ?? 0, _endTime: (s.at ?? 0) + 30 } as any);
-                  }
+                } else if (att) {
+                  setAttachmentModalData({ ...att, _seekTime: seekTime, _endTime: endTime } as any);
                 }
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 transition"
@@ -2685,7 +3141,6 @@ const handleRemoveTaskEvidence = async (taskId: string, evidenceId: string) => {
             </button>
           </div>
           
-          {/* Muestra la cita textual exacta */}
           <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-900/50 border border-zinc-100 dark:border-zinc-800">
             <p className="text-xs text-zinc-600 dark:text-zinc-400 italic leading-relaxed">
               "{s.quote}"

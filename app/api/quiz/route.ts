@@ -8,19 +8,18 @@ export const maxDuration = 300;
 // CONFIG
 // ═══════════════════════════════════════════════════════════════════════════
 const RETRYABLE = [429, 500, 502, 503, 504];
-// Verifica en la documentación de Gemini los nombres vigentes y ponlos en el entorno.
 const MODELS = [
-  process.env.GEMINI_MODEL || "gemini-2.5-flash",
-  process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash-lite",
+  process.env.GEMINI_MODEL || "gemini-1.5-flash",
+  process.env.GEMINI_FALLBACK_MODEL || "gemini-1.5-flash-8b",
 ];
 const MAX_CHUNKS_PER_CALL = 120;
 const CHUNK_SIZE = 450; // fragmentos más cortos = más material citable
 const MAX_PER_CHUNK = 2; // hasta 2 preguntas por fragmento (sobre datos distintos)
-const MAX_QUESTIONS = 15;
-const VERSION = "quiz-v10";
+const MAX_QUESTIONS = 20; // ✅ CAMBIO: Ahora siempre se generan 20 preguntas
+const VERSION = "quiz-v11";
 
 const MAX_BACKOFF_MS = 20_000;
-const MIN_CALL_GAP_MS = Number(process.env.GEMINI_MIN_GAP_MS || 3_000); // con cuenta de pago puedes poner 0
+const MIN_CALL_GAP_MS = Number(process.env.GEMINI_MIN_GAP_MS || 3_000);
 const MAX_CALL_ATTEMPTS = 3;
 const HARD_LIMIT_MS = Number(process.env.FUNCTION_LIMIT_SECONDS || 60) * 1000;
 
@@ -46,6 +45,7 @@ type Seg = { start: number; end: number; text: string };
 type Opt = { text: string; ok: boolean };
 type Kind = "pdf" | "audio" | "video" | "att_audio" | "class";
 
+// ✅ AÑADIDO: firstSegIdx y lastSegIdx para reproducir el fragmento completo
 type Chunk = {
   id: string;
   srcId: string;
@@ -53,6 +53,8 @@ type Chunk = {
   fileName: string;
   at: number | null;
   page: number | null;
+  firstSegIdx: number | null;
+  lastSegIdx: number | null;
   text: string;
 };
 
@@ -69,6 +71,8 @@ export type QuizQuestion = {
     page: number | null;
     quote: string;
     chunkId: string;
+    firstSegIdx?: number | null; // ✅ AÑADIDO: para saber dónde empezar
+    lastSegIdx?: number | null;  // ✅ AÑADIDO: para saber dónde detenerse
     block?: number;
     blockLabel?: string;
   };
@@ -162,7 +166,6 @@ function similar(a: string, b: string, threshold = 0.75): boolean {
 }
 
 // La cita del modelo ya no tiene que ser literal: basta que ≥85 % de sus palabras estén en el fragmento.
-// (Whisper y los LLM cambian una palabra con frecuencia; exigir copia exacta descartaba preguntas buenas.)
 function quoteMatches(quote: string, chunkText: string): boolean {
   const q = norm(quote).split(" ").filter(Boolean);
   if (q.length < 5) return false;
@@ -170,8 +173,6 @@ function quoteMatches(quote: string, chunkText: string): boolean {
   return q.filter((w) => c.has(w)).length / q.length >= 0.85;
 }
 
-// Si el "tema" solo nombra fuentes ("audio y video"), no es un tema: se descarta
-// para que el verificador no rechace preguntas válidas por onTopic.
 const SOURCE_WORDS =
   /\b(audio|audios|video|videos|pdf|pdfs|clase|clases|archivo|archivos|fuente|fuentes|libro|libros|documento|documentos|grabacion|transcripcion|apoyo|principal|primeras?|primeros?|siguientes?|preguntas?|enfocadas?|enfocados?|solo|solamente|usa|usar|el|la|los|las|de|del|y|e|en|con|que|se|a)\b/gi;
 function cleanTopic(t: string | null | undefined): string {
@@ -219,16 +220,22 @@ function splitFragments(text: string, maxSize = CHUNK_SIZE): string[] {
   return out;
 }
 
-function mergeSegments(segs: Seg[], max = CHUNK_SIZE): { at: number; text: string }[] {
-  const out: { at: number; text: string }[] = [];
-  let cur = { at: 0, text: "" };
-  for (const s of segs) {
+// ✅ ACTUALIZADO: Ahora rastrea tanto el primer como el último segmento del bloque fusionado
+function mergeSegments(segs: Seg[], max = CHUNK_SIZE): { at: number; text: string; firstSegIdx: number; lastSegIdx: number }[] {
+  const out: { at: number; text: string; firstSegIdx: number; lastSegIdx: number }[] = [];
+  let cur = { at: 0, text: "", firstSegIdx: 0, lastSegIdx: 0 };
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
     const t = String(s.text ?? "").trim();
     if (!t) continue;
-    if (!cur.text) cur.at = Math.floor(Number(s.start) || 0);
+    if (!cur.text) {
+      cur.at = Math.floor(Number(s.start) || 0);
+      cur.firstSegIdx = i;
+    }
+    cur.lastSegIdx = i; // Siempre actualizamos al índice actual
     if (cur.text && (cur.text + " " + t).length > max) {
       out.push(cur);
-      cur = { at: Math.floor(Number(s.start) || 0), text: t };
+      cur = { at: Math.floor(Number(s.start) || 0), text: t, firstSegIdx: i, lastSegIdx: i };
     } else {
       cur.text = (cur.text + " " + t).trim();
     }
@@ -260,7 +267,6 @@ async function callGemini(
   let lastError = "El servicio de IA no respondió.";
   for (const model of MODELS) {
     for (let a = 0; a < attempts; a++) {
-      // thinkingConfig solo lo entienden los modelos 2.5
       const payload = model.includes("2.5")
         ? { ...body, generationConfig: { ...(body.generationConfig as object), thinkingConfig: { thinkingBudget: 0 } } }
         : body;
@@ -654,7 +660,7 @@ async function generateFrom(opts: {
   const visible = sampleEvenly(available, MAX_CHUNKS_PER_CALL);
   const byId = new Map(visible.map((c) => [c.id, c]));
   const material = visible.map((c) => `[[${c.id}]] ${c.text}`).join("\n\n");
-  const requestCount = Math.min(24, Math.ceil(need * 2) + 2);
+  const requestCount = Math.min(28, Math.ceil(need * 1.8) + 4);
 
   const r = await callGemini(apiKey, {
     systemInstruction: {
@@ -678,7 +684,7 @@ ${style ? `9. Estilo pedido por el usuario para las preguntas (sin salirte del m
     contents: [{ parts: [{ text: `MATERIAL:\n${material}\n\n---\nGenera hasta ${requestCount} preguntas.` }] }],
     generationConfig: {
       temperature,
-      maxOutputTokens: 16384,
+      maxOutputTokens: 20000, // ✅ Aumentado para soportar 20+ preguntas
       responseMimeType: "application/json",
       responseSchema: {
         type: "object",
@@ -789,8 +795,10 @@ ${style ? `9. Estilo pedido por el usuario para las preguntas (sin salirte del m
         fileName: c.chunk.fileName,
         at: c.chunk.at,
         page: c.chunk.page,
-        quote: c.chunk.text, // se muestra el fragmento REAL, no la cita del modelo
+        quote: c.chunk.text,
         chunkId: c.chunk.id,
+        firstSegIdx: c.chunk.firstSegIdx, // ✅ AÑADIDO: para saber dónde empezar
+        lastSegIdx: c.chunk.lastSegIdx,   // ✅ AÑADIDO: para saber dónde detenerse
         ...(opts.blockIndex !== undefined ? { block: opts.blockIndex } : {}),
         ...(opts.blockLabel ? { blockLabel: opts.blockLabel } : {}),
       },
@@ -810,16 +818,16 @@ export async function POST(req: NextRequest) {
   const timeLeft = () => deadline - Date.now();
 
   try {
-    const { topic, count, transcription, segments, documents, supportingFiles } = (await req.json()) as {
+    // ✅ CAMBIO: Ya no leemos 'count' del body. Siempre generamos 20 preguntas.
+    const { topic, transcription, segments, documents, supportingFiles } = (await req.json()) as {
       topic?: string;
-      count?: number;
       transcription?: string;
       segments?: Seg[];
       documents?: { name: string; text: string }[];
       supportingFiles?: { name: string; type: "audio" | "video"; transcription?: string; segments?: Seg[] }[];
     };
 
-    const target = Math.min(MAX_QUESTIONS, Math.max(3, Number(count) || 5));
+    const target = MAX_QUESTIONS; // ✅ FIJO: 20 preguntas
     const focus = (topic || "").trim();
     const segList = Array.isArray(segments) ? segments : [];
     const classText = (transcription || "").trim();
@@ -845,30 +853,41 @@ export async function POST(req: NextRequest) {
     const notes: string[] = [];
     let counter = 0;
 
-    const add = (src: Src, kind: Kind, fileName: string, at: number | null, page: number | null, text: string) => {
+    // ✅ ACTUALIZADO: add acepta firstSegIdx y lastSegIdx
+    const add = (
+      src: Src,
+      kind: Kind,
+      fileName: string,
+      at: number | null,
+      page: number | null,
+      text: string,
+      firstSegIdx: number | null,
+      lastSegIdx: number | null
+    ) => {
       const t = text.trim();
       if (t.length < 40) return;
       const id = `C${++counter}`;
-      const c: Chunk = { id, srcId: src.id, sourceType: kind, fileName, at, page, text: t };
+      const c: Chunk = { id, srcId: src.id, sourceType: kind, fileName, at, page, firstSegIdx, lastSegIdx, text: t };
       chunks.set(id, c);
       if (!byFile.has(src.id)) byFile.set(src.id, []);
       byFile.get(src.id)!.push(c);
     };
 
+    // ✅ ACTUALIZADO: addTimed pasa ambos índices
     const addTimed = (src: Src, kind: Kind, fileName: string, segs: Seg[], fallbackText: string, sc: SrcScope) => {
       const hasRange = sc.minFrom !== null || sc.minTo !== null;
       if (segs.length > 0) {
         for (const m of mergeSegments(segs)) {
           if (sc.minFrom !== null && m.at < sc.minFrom * 60) continue;
           if (sc.minTo !== null && m.at > sc.minTo * 60) continue;
-          add(src, kind, fileName, m.at, null, m.text);
+          add(src, kind, fileName, m.at, null, m.text, m.firstSegIdx, m.lastSegIdx);
         }
       } else if (fallbackText) {
         if (hasRange) {
           notes.push(`"${fileName}" no tiene marcas de tiempo; no pude filtrar por minutos y se omitió.`);
           return;
         }
-        for (const frag of splitFragments(fallbackText)) add(src, kind, fileName, null, null, frag);
+        for (const frag of splitFragments(fallbackText)) add(src, kind, fileName, null, null, frag, null, null);
       }
     };
 
@@ -909,7 +928,7 @@ export async function POST(req: NextRequest) {
 
         for (const p of pages) {
           for (const frag of splitFragments(p.text)) {
-            add(src, "pdf", d.name, null, parsed.hasMarkers ? p.page : null, frag);
+            add(src, "pdf", d.name, null, parsed.hasMarkers ? p.page : null, frag, null, null);
           }
         }
       }
@@ -926,7 +945,7 @@ export async function POST(req: NextRequest) {
 
     // ── 3. Generación ────────────────────────────────────────────────────
     const questions: QuizQuestion[] = [];
-    const used = new Map<string, number>(); // chunkId -> preguntas ya generadas
+    const used = new Map<string, number>();
     const discards: Discards = {};
     const errors: string[] = [];
     const perFile = new Map<string, number>();
@@ -939,7 +958,7 @@ export async function POST(req: NextRequest) {
     if (scope.plan.length > 0) {
       const counts = allocateCounts(scope.plan, target);
       requested = counts.reduce((a, b) => a + b, 0);
-      if (requested !== target) notes.push(`Seguí tu plan (${requested} preguntas) en lugar del número elegido (${target}).`);
+      if (requested !== target) notes.push(`Seguí tu plan (${requested} preguntas) en lugar de las ${target} estándar.`);
 
       for (let bi = 0; bi < scope.plan.length; bi++) {
         if (timeLeft() < 15_000) {
@@ -1073,7 +1092,7 @@ export async function POST(req: NextRequest) {
       scopeApplied,
       topicApplied: scope.topic || null,
       notes,
-      errors, // ahora siempre se devuelven, para poder mostrarlos en el cliente
+      errors,
       perFile: Object.fromEntries([...perFile.entries()].map(([k, v]) => [labelOf(k), v])),
       chunksAvailable: chunks.size,
       rounds,
