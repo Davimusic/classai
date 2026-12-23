@@ -5086,18 +5086,14 @@ export default function RhythmPage() {
   );
 }*/
 
+
 "use client";
 // ═══════════════════════════════════════════════════════════════════════════
-// SECUENCIADOR NEXUS · dinámica por golpe + FORMA MUSICAL REAL
+// SECUENCIADOR NEXUS · dinámica por golpe + FORMA MUSICAL REAL + EVALUACIÓN
 //   · steps:(0|1|2|3)[] · arts:(0|1|2)[] · vels[]  (acento / ghost / staccato)
-//   · CALDERÓN POR PASO: lane 𝄐 dedicada + Alt+clic en cualquier celda.
-//     Funciona sobre NOTAS y sobre SILENCIOS, se dibuja como calderón real
-//     (arco + punto) encima de la figura o del silencio que lo contiene.
-//   · REPETICIONES ‖: :‖ dibujadas como barras reales (gruesa+fina+2 puntos)
-//     en la cuadrícula, en la parte, en el score y en el PDF.
-//   · CAMBIOS DE TEMPO con marca metronómica real (♩ = N) sobre el pentagrama.
+//   · CALDERÓN POR PASO · REPETICIONES ‖: :‖ · CAMBIOS DE TEMPO reales.
 //   · Anacrusa, compás final incompleto, cambios de compás, casillas 1ª/2ª.
-//   · Crear patrón RECUERDA todos sus ajustes (estado elevado + localStorage).
+//   · EVALUACIÓN DE LECTURA: tapping / micrófono · dictado · test de lectura.
 //   · rAF externo a React · notación incremental · virtualización doble.
 // ═══════════════════════════════════════════════════════════════════════════
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useDeferredValue, useSyncExternalStore, memo } from "react";
@@ -6412,7 +6408,7 @@ quad(x0: number, y0: number, qx: number, qy: number, x1: number, y1: number, w: 
 ellipse(cx: number, cy: number, rx: number, ry: number, rot: number, filled: boolean, color: string, lw: number) {
 const k = 0.5522847498; const a = (rot * Math.PI) / 180, co = Math.cos(a), si = Math.sin(a);
 const P = (dx: number, dy: number) => [cx + dx * co - dy * si, cy + dx * si + dy * co];
-const p0 = P(rx, 0), p1 = P(0, ry), p2 = P(-rx, 0), p3 = P(0, -ry);
+const p0 = P(rx, 0), p1 = P(0, ry), p2 = P(-rx, 0), p3 = P(-rx, -ry);
 const segs = [[P(rx, k * ry), P(k * rx, ry), p1], [P(-k * rx, ry), P(-rx, k * ry), p2], [P(-rx, -k * ry), P(-k * rx, -ry), p3], [P(k * rx, -ry), P(rx, -k * ry), p0]];
 let d = `${this.X(p0[0])} ${this.Y(p0[1])} m`;
 for (const s of segs) d += ` ${this.X(s[0][0])} ${this.Y(s[0][1])} ${this.X(s[1][0])} ${this.Y(s[1][1])} ${this.X(s[2][0])} ${this.Y(s[2][1])} c`;
@@ -6475,15 +6471,18 @@ objs[5] = `<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAn
 pages.forEach((pg, i) => {
 const pageNum = 7 + i * 2; const contentNum = pageNum + 1; const content = pg.ops.join("\n");
 objs[pageNum - 1] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pg.w.toFixed(2)} ${pg.h.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ${contentNum} 0 R >>`;
-objs[contentNum - 1] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+objs[contentNum - 1] = `<< /Length ${content.length} >>
+stream
+${content}
+endstream`;
 });
 const infoNum = objs.length + 1;
 objs.push(`<< /Title (${pdfEsc(meta.title)}) /Author (${pdfEsc(meta.author)}) /Subject (${pdfEsc(meta.subject)}) /Creator (${pdfEsc(APP_NAME)}) /Producer (${pdfEsc(APP_NAME)}) >>`);
 let pdf = "%PDF-1.4\n"; const offsets: number[] = [];
 objs.forEach((body, i) => { offsets[i] = pdf.length; pdf += `${i + 1} 0 obj\n${body}\nendobj\n`; });
 const xref = pdf.length;
-pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f\n`;
-offsets.forEach(o => { pdf += `${String(o).padStart(10, "0")} 00000 n\n`; });
+pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+offsets.forEach(o => { pdf += `${String(o).padStart(10, "0")} 00000 n \n`; });
 pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${infoNum} 0 R >>\nstartxref\n${xref}\n%%EOF`;
 const bytes = new Uint8Array(pdf.length);
 for (let i = 0; i < pdf.length; i++) bytes[i] = pdf.charCodeAt(i) & 0xff;
@@ -6602,6 +6601,8 @@ const CloseIcon = ({ size = 20 }: { size?: number }) => (<svg width={size} heigh
 const FormIcon = ({ size = 18 }: { size?: number }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M4 5v14M20 5v14" strokeWidth="2.4" /><circle cx="7.5" cy="9" r="1.2" fill="currentColor" stroke="none" /><circle cx="7.5" cy="15" r="1.2" fill="currentColor" stroke="none" /><path d="M10 12h8" /><path d="M16 8l3 4-3 4" /></svg>);
 const ChevronLeft = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>);
 const ChevronRight = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6" /></svg>);
+const TargetIcon = ({ size = 18 }: { size?: number }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" /></svg>);
+const MicIcon = ({ size = 16, off = false }: { size?: number; off?: boolean }) => (<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><rect x="9" y="2.5" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" />{off && <line x1="3" y1="3" x2="21" y2="21" stroke="currentColor" strokeWidth="2.2" />}</svg>);
 // ═══════════════════════════════════════════════════════════════════════════
 // LECTURA DE TRANSPORTE
 // ═══════════════════════════════════════════════════════════════════════════
@@ -6954,7 +6955,7 @@ Las repeticiones se dibujan como <strong className="text-zinc-500 dark:text-zinc
 // ═══════════════════════════════════════════════════════════════════════════
 // PENTAGRAMA · calderón real, tempo real, barras de repetición reales
 // ═══════════════════════════════════════════════════════════════════════════
-interface StaffContentProps { measures: ScoreMeasure[]; notation: NotationElement[]; posMap: Map<number, { si: number; headX: number }>; si: number; sysLeft: number; sysWidth: number; sysStart: number; sysCount: number; effIdx: number; xStyle: boolean; showFirstMeter: boolean; cuts: boolean[]; showMeasureNumbers?: boolean; showBarlines?: boolean; isLastSystem?: boolean; loopEnabled: boolean; loopStart: number; loopEnd: number; showLoopShade?: boolean; onEdit?: (el: NotationElement) => void; onLoopTap?: (m: number) => void; onSelectMeasure?: (m: number) => void; }
+interface StaffContentProps { measures: ScoreMeasure[]; notation: NotationElement[]; posMap: Map<number, { si: number; headX: number }>; si: number; sysLeft: number; sysWidth: number; sysStart: number; sysCount: number; effIdx: number; xStyle: boolean; showFirstMeter: boolean; cuts: boolean[]; showMeasureNumbers?: boolean; showBarlines?: boolean; isLastSystem?: boolean; loopEnabled: boolean; loopStart: number; loopEnd: number; showLoopShade?: boolean; onEdit?: (el: NotationElement) => void; onLoopTap?: (m: number) => void; onSelectMeasure?: (m: number) => void; countMode?: "syll" | "num" | "off";}
 function StaffContent(p: StaffContentProps) {
 const VIOLET = "#8b5cf6";
 const endX = p.sysWidth - SC.PAD_R;
@@ -6996,7 +6997,11 @@ return (
 </g>
 )}
 {cutRest && <text x={sl.x + 2} y={SC.PLAY_TOP + 12} fontSize={10} fill="currentColor" opacity={0.7}>✂</text>}
-{!e.tied && !e.measureRest && (<text x={hx} y={SC.COUNT_Y} textAnchor="middle" fontSize={12.5} fontWeight={isNote ? 800 : 500} fill="currentColor" opacity={isNote ? 0.85 : 0.38}>{countLabel(e.startStep - seg.start, seg.meter)}</text>)}
+{!e.tied && !e.measureRest && p.countMode !== "off" && (() => {
+  const inSeg = e.startStep - seg.start;
+  const txt = p.countMode === "num" ? (inSeg % seg.meter.beatSteps === 0 ? String(Math.floor(inSeg / seg.meter.beatSteps) + 1) : "") : countLabel(inSeg, seg.meter);
+  return txt ? <text x={hx} y={SC.COUNT_Y} textAnchor="middle" fontSize={12.5} fontWeight={isNote ? 800 : 500} fill="currentColor" opacity={isNote ? 0.85 : 0.38}>{txt}</text> : null;
+})()}
 </g>
 );
 };
@@ -8539,6 +8544,15 @@ return (
 </ul>
 </div>
 <div>
+<h3 className="text-xs font-bold uppercase text-zinc-500 mb-2">Evaluar lectura 🎯 xxxxxxx</h3>
+<ul className="space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
+<li className="flex gap-2"><span className="text-emerald-500 font-bold">•</span><span><strong>Lectura en voz alta:</strong> se genera una parte monofónica, suena el conteo y el metrónomo, y tú marcas cada golpe con <strong>Espacio</strong>, clic o toque (o con el <strong>micrófono</strong>: palmas y golpes). Se compara contra el tiempo exacto de la partitura.</span></li>
+<li className="flex gap-2"><span className="text-cyan-500 font-bold">•</span><span><strong>Dictado rítmico:</strong> escuchas el patrón oculto y lo escribes en la cuadrícula; se corrige golpe por golpe.</span></li>
+<li className="flex gap-2"><span className="text-fuchsia-500 font-bold">•</span><span><strong>Test de lectura:</strong> figuras, sílabas de conteo y número de golpes por compás.</span></li>
+<li className="flex gap-2"><span className="text-amber-500 font-bold">•</span><span><strong>Calibración:</strong> toca 8 pulsos junto al clic para compensar la latencia de tu dispositivo. El informe separa <strong>sincronía con el clic</strong> de <strong>precisión interna</strong>, y guarda la condición de lectura (colores, sílabas, nombres…) para comparar sistemas.</span></li>
+</ul>
+</div>
+<div>
 <h3 className="text-xs font-bold uppercase text-zinc-500 mb-2">Figuras y silencios</h3>
 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
 {FIGURE_ORDER.slice(0, effIdx + 1).map(f => (<div key={f} className="flex items-center gap-3 p-2 rounded-lg bg-zinc-100/70 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800"><FigureIcon figure={f} size={26} /><SilenceIcon figure={f} size={26} /><span className="text-sm capitalize font-semibold">{FIGURE_NAMES[f]}</span><span className="ml-auto font-mono text-sm font-bold text-violet-600 dark:text-violet-300">{figureSteps(f, false, effIdx)} pasos</span></div>))}
@@ -8666,6 +8680,1169 @@ return (
 );
 });
 // ═══════════════════════════════════════════════════════════════════════════
+// EVALUACIÓN DE LECTURA RÍTMICA · motor puro + suite (todo en este archivo)
+// ═══════════════════════════════════════════════════════════════════════════
+type EvalTool = "read" | "exec" | "dict" | "test";
+type EvVerdict = "perfect" | "good" | "early" | "late" | "miss";
+type EvCat = "figuras" | "duraciones" | "conteo" | "lectura" | "estructura";
+type CountStyle = "syll" | "num" | "off";
+type MicRoute = "phones" | "speakers";
+interface EvHit { step: number; t: number; obs: number | null; err: number | null; tau: number; sc: number; v: EvVerdict; syll: string; fig: Figure }
+interface EvReport { score: number; grade: string; letter: string; timing: number; coverage: number; clean: number; bias: number; stability: number; drift: number; streak: number; avgAbs: number; internal: number; hits: EvHit[]; extras: number[]; nExp: number; nObs: number; bySyll: { k: string; n: number; ms: number }[]; byFig: { k: string; n: number; ms: number }[]; tips: string[] }
+interface EvOnset { t: number; step: number; syll: string; fig: Figure; dotted: boolean; level: StepValue }
+interface EvExercise { id: string; seed: number; level: number; source: "gen" | "current"; track: Track; form: Form; sm: SegMap; play: PlayMap; timeMap: TimeMap; notation: NotationElement[]; expected: EvOnset[]; total: number; sylls: string[]; measureSteps: number; measures: number; bpm: number; timeSig: { beats: number; division: number }; baseFigure: Figure; condition: ReadingView; label: string }
+interface EvSession { id: string; at: number; tool: EvalTool; score: number; level: number; meter: string; bpm: number; seed: number; cond: ReadingView; extra: string }
+interface EvQ { prompt: string; cat: EvCat; diff: 1 | 2 | 3; fig?: Figure; dotted?: boolean; rest?: boolean; steps?: number[]; grids?: { label: string; steps: number[]; bs: number }[]; options: string[]; answer: number; explain: string }
+interface EvalApi {
+  enter(): void; exit(): void; load(ex: EvExercise): void;
+  play(mode: "preview" | "eval", metro: boolean): Promise<{ t0: number; total: number; countIn: number }>;
+  stop(): void; setView(v: ReadingView): void; setMetronome(v: boolean): void; toggleMute(): void; isMuted(): boolean;
+  onFrame(cb: (f: FrameInfo) => void): () => void; rawCtx(): AudioContext | null; toast(m: string): void; current(): EvExercise | null;
+}
+const EV_LEVELS = [
+  { id: 1, label: "1 · Pulso", desc: "Negras y corcheas", subdiv: "8", accent: 0, dotted: false, density: 58, bpm: 76 },
+  { id: 2, label: "2 · Corcheas", desc: "Síncopa suave + silencios", subdiv: "8", accent: 0, dotted: false, density: 66, bpm: 84 },
+  { id: 3, label: "3 · Semicorcheas", desc: "Subdivisión doble + acentos", subdiv: "16", accent: 16, dotted: false, density: 56, bpm: 88 },
+  { id: 4, label: "4 · Síncopa", desc: "Puntillos y densidad alta", subdiv: "16", accent: 22, dotted: true, density: 68, bpm: 92 },
+];
+const EV_TOL: Record<string, { label: string; cap: number }> = { wide: { label: "Amplia · 200 ms", cap: 0.2 }, normal: { label: "Normal · 150 ms", cap: 0.15 }, strict: { label: "Estricta · 90 ms", cap: 0.09 } };
+const EV_HKEY = "nexus-eval-history-v1";
+const EV_CKEY = "nexus-eval-calib-v1";
+const EV_MKEY = "nexus-eval-mastery-v1";
+const EV_VERDICT: Record<EvVerdict, { c: string; label: string }> = {
+  perfect: { c: "#10b981", label: "Exacto" }, good: { c: "#22d3ee", label: "Bien" }, early: { c: "#f59e0b", label: "Adelantado" }, late: { c: "#fb923c", label: "Atrasado" }, miss: { c: "#f43f5e", label: "Omitido" },
+};
+const EV_CATS: EvCat[] = ["figuras", "duraciones", "conteo", "lectura", "estructura"];
+const EV_CAT_LABEL: Record<EvCat, string> = { figuras: "Figuras y silencios", duraciones: "Duraciones y equivalencias", conteo: "Conteo y sílabas", lectura: "Lectura de patrones", estructura: "Estructura por compases" };
+const EV_CAT_COLOR: Record<EvCat, string> = { figuras: "#a78bfa", duraciones: "#22d3ee", conteo: "#fbbf24", lectura: "#34d399", estructura: "#f472b6" };
+function evRng(seed: number) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const evSeed = () => Math.floor(Math.random() * 0xffffffff);
+const evMedian = (a: number[]) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function describeEval(track: Track, form: Form, sm: SegMap, play: PlayMap, timeMap: TimeMap, cond: ReadingView, meta: { measures: number; bpm: number; timeSig: { beats: number; division: number }; baseFigure: Figure; level: number; seed: number; source: "gen" | "current" }): EvExercise {
+  const { at, total } = playSeconds(sm, play);
+  const notation = patternToNotation(track, sm, form.fermatas ?? {});
+  const expected: EvOnset[] = [];
+  for (let p = 0; p < play.len; p++) {
+    const step = play.steps[p]; const lv = (track.steps[step] ?? 0) as StepValue;
+    if (!lv) continue;
+    const seg = sm.segs[play.segAt[p]];
+    const el = notation.find(e => e.type === "note" && e.onsetStep === step && !e.tied);
+    expected.push({ t: at[p], step, syll: seg ? countLabel(sm.inSeg[step], seg.meter) : "·", fig: el?.figure ?? "quarter", dotted: !!el?.dotted, level: lv });
+  }
+  const sylls: string[] = [];
+  for (let s = 0; s < sm.totalSteps; s++) { const seg = sm.segs[sm.segOf[s]] ?? sm.segs[0]; sylls.push(countLabel(sm.inSeg[s], seg.meter)); }
+  return { id: `ev-${meta.seed.toString(36)}-${Date.now().toString(36)}`, seed: meta.seed, level: meta.level, source: meta.source, track, form, sm, play, timeMap, notation, expected, total, sylls, measureSteps: sm.segs[0]?.meter.measureSteps ?? 16, measures: meta.measures, bpm: meta.bpm, timeSig: meta.timeSig, baseFigure: meta.baseFigure, condition: cond, label: track.label };
+}
+function buildEvalExercise(levelId: number, seed: number, opts: { beats: number; division: number; measures: number; bpm: number; density: number; condition: ReadingView }): EvExercise {
+  const level = EV_LEVELS.find(l => l.id === levelId) ?? EV_LEVELS[0];
+  const rng = evRng(seed);
+  const beats = clamp(opts.beats, 2, 12), division = opts.division, measures = clamp(opts.measures, 1, 16), bpm = clamp(opts.bpm, 40, 200);
+  const baseFigure: Figure = level.subdiv === "16" ? "sixteenth" : "eighth";
+  const binEffIdx = Math.max(FIGURE_ORDER.indexOf(baseFigure), Math.round(Math.log2(division)));
+  const meter = makeMeter(beats, division, binEffIdx, 1);
+  const form: Form = { pickup: 0, shortFinal: false, mods: {}, fermatas: {} };
+  const sm = buildSegMap(form, measures, beats, division, binEffIdx, 1, bpm);
+  const track = createTrack("rimshot", sm.totalSteps, `eval-${seed.toString(36)}`);
+  track.label = "Parte de lectura"; track.emoji = "🎼"; track.volume = -4;
+  const beat = meter.beatSteps, unit = meter.unitSteps, compound = meter.compound;
+  const noteDurs = compound ? [beat, unit] : level.subdiv === "16" ? [beat, Math.max(1, beat / 2), Math.max(1, beat / 4)] : [beat, Math.max(1, beat / 2)];
+  const restDurs = compound ? [beat, unit] : [beat, Math.max(1, beat / 2)];
+  const density = clamp(opts.density, 10, 95) / 100;
+  for (const seg of sm.segs) {
+    let pos = 0, restRun = 0, notes = 0;
+    while (pos < seg.steps) {
+      const remain = seg.steps - pos;
+      const wantNote = restRun >= 1 ? true : rng() < density;
+      let pool = (wantNote ? noteDurs : restDurs).filter(d => d <= remain && Number.isInteger(d) && d >= 1);
+      if (level.dotted && !compound && wantNote && pos % beat === 0 && Number.isInteger(beat * 1.5) && beat * 1.5 <= remain && rng() < 0.22) pool = [beat * 1.5];
+      if (!pool.length) pool = [Math.min(remain, Math.max(1, unit))];
+      const aligned = pool.filter(d => d < beat || pos % beat === 0);
+      const use = aligned.length ? aligned : pool;
+      const dur = use[Math.floor(rng() * use.length)];
+      if (wantNote) { track.steps[seg.start + pos] = (level.accent > 0 && rng() * 100 < level.accent && pos % beat === 0 ? 2 : 1) as StepValue; notes++; restRun = 0; } else restRun++;
+      pos += dur;
+    }
+    if (notes === 0) track.steps[seg.start] = 1;
+  }
+  const timeMap = buildTimeMap(sm, {}, 50, "8n");
+  const order = buildPlayOrder(sm.segs);
+  const play = buildPlayMap(sm, timeMap, order.occ, order.passes);
+  return describeEval(track, form, sm, play, timeMap, opts.condition, { measures, bpm, timeSig: { beats, division }, baseFigure, level: levelId, seed, source: "gen" });
+}
+function matchOnsets(E: number[], O: number[], cap: number) {
+  const used = new Array(O.length).fill(false);
+  const obs: (number | null)[] = []; const taus: number[] = [];
+  let j = 0;
+  for (let i = 0; i < E.length; i++) {
+    const prev = i > 0 ? E[i] - E[i - 1] : Infinity;
+    const next = i < E.length - 1 ? E[i + 1] - E[i] : Infinity;
+    const ioi = Math.min(prev, next);
+    const tau = clamp(0.5 * (isFinite(ioi) ? ioi : 0.4), 0.05, cap);
+    taus.push(tau);
+    while (j < O.length && (used[j] || O[j] < E[i] - tau)) j++;
+    let best = -1, bd = Infinity;
+    for (let k = j; k < O.length && O[k] <= E[i] + tau; k++) { if (used[k]) continue; const d = Math.abs(O[k] - E[i]); if (d < bd) { bd = d; best = k; } }
+    if (best >= 0 && bd <= tau) { used[best] = true; obs.push(O[best]); } else obs.push(null);
+  }
+  const extras = O.filter((_, k) => !used[k]);
+  return { obs, taus, extras };
+}
+function scoreEval(ex: EvExercise, observed: number[], cap: number): EvReport {
+  const E = ex.expected.map(e => e.t);
+  const { obs, taus, extras } = matchOnsets(E, observed, cap);
+  const hits: EvHit[] = ex.expected.map((e, i) => {
+    const o = obs[i]; const tau = taus[i];
+    if (o === null) return { step: e.step, t: e.t, obs: null, err: null, tau, sc: 0, v: "miss", syll: e.syll, fig: e.fig };
+    const err = o - e.t; const sc = Math.max(0, 1 - Math.abs(err) / tau);
+    const v: EvVerdict = Math.abs(err) <= tau / 3 ? "perfect" : sc >= 0.5 ? "good" : err < 0 ? "early" : "late";
+    return { step: e.step, t: e.t, obs: o, err, tau, sc, v, syll: e.syll, fig: e.fig };
+  });
+  const matched = hits.filter(h => h.err !== null);
+  const errs = matched.map(h => h.err as number);
+  const timing = hits.length ? hits.reduce((a, h) => a + h.sc, 0) / hits.length : 0;
+  const coverage = hits.length ? matched.length / hits.length : 0;
+  const clean = Math.max(0, 1 - (hits.length ? extras.length / hits.length : extras.length ? 1 : 0));
+  const score = Math.round(100 * (0.55 * timing + 0.3 * coverage + 0.15 * clean));
+  const bias = evMedian(errs) * 1000;
+  const centered = errs.map(e => e * 1000 - bias);
+  const stability = centered.length ? Math.sqrt(centered.reduce((a, b) => a + b * b, 0) / centered.length) : 0;
+  let drift = 0;
+  if (matched.length >= 4) {
+    const xs = matched.map(h => h.t), ys = matched.map(h => (h.err as number) * 1000);
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+    let num = 0, den = 0;
+    for (let i = 0; i < xs.length; i++) { num += (xs[i] - mx) * (ys[i] - my); den += (xs[i] - mx) ** 2; }
+    drift = den > 0 ? (num / den) * 10 : 0;
+  }
+  let streak = 0, best = 0;
+  hits.forEach(h => { if (h.sc >= 0.5) { streak++; best = Math.max(best, streak); } else streak = 0; });
+  const avgAbs = errs.length ? (errs.reduce((a, b) => a + Math.abs(b), 0) / errs.length) * 1000 : 0;
+  const internal = Math.round(100 * (hits.length ? hits.reduce((a, h) => a + (h.err === null ? 0 : Math.max(0, 1 - Math.abs(h.err * 1000 - bias) / (h.tau * 1000))), 0) / hits.length : 0) * 0.85 + 15 * coverage);
+  const agg = (key: (h: EvHit) => string) => { const m = new Map<string, { n: number; ms: number }>(); matched.forEach(h => { const k = key(h); const c = m.get(k) ?? { n: 0, ms: 0 }; c.n++; c.ms += Math.abs(h.err as number) * 1000; m.set(k, c); }); return Array.from(m, ([k, v]) => ({ k, n: v.n, ms: v.ms / v.n })).sort((a, b) => b.ms - a.ms); };
+  const bySyll = agg(h => h.syll), byFig = agg(h => FIGURE_NAMES[h.fig]);
+  const grade = score >= 95 ? "Sobresaliente" : score >= 85 ? "Notable" : score >= 70 ? "Bien" : score >= 55 ? "En progreso" : "A practicar";
+  const letter = score >= 95 ? "A+" : score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : "D";
+  const tips: string[] = [];
+  const miss = hits.length - matched.length;
+  if (miss > 0) tips.push(`Omitiste ${miss} ${miss === 1 ? "golpe" : "golpes"}. Cuenta en voz alta las sílabas antes de tocar.`);
+  if (extras.length > 0) tips.push(`${extras.length} ${extras.length === 1 ? "golpe de más" : "golpes de más"}: respeta los silencios, valen tanto como las notas.`);
+  if (Math.abs(bias) > 25) tips.push(bias > 0 ? `Tiendes a atrasarte ${fmtMs(Math.abs(bias))} ms. Anticipa mentalmente el pulso.` : `Tiendes a adelantarte ${fmtMs(Math.abs(bias))} ms. Escucha un conteo más antes de entrar.`);
+  if (Math.abs(drift) > 12) tips.push(drift > 0 ? "Te vas frenando con el paso de los compases: mantén el pulso interno." : "Te aceleras progresivamente: apoya el pulso en el metrónomo.");
+  if (stability > 45) tips.push(`Precisión irregular (±${fmtMs(stability)} ms). Practica más lento y sube el tempo de a poco.`);
+  if (bySyll[0] && bySyll[0].ms > 40) tips.push(`Tu punto débil es la sílaba «${bySyll[0].k}» (${fmtMs(bySyll[0].ms)} ms de error medio). Aísla ese pulso.`);
+  if (!tips.length) tips.push("Lectura sólida y estable. Sube de nivel o aumenta el tempo para seguir creciendo.");
+  return { score, grade, letter, timing, coverage, clean, bias, stability, drift, streak: best, avgAbs, internal, hits, extras, nExp: hits.length, nObs: observed.length, bySyll, byFig, tips };
+}
+function dictScore(target: StepValue[], answer: number[]) {
+  const cells = target.map((t, i) => { const a = answer[i] ? 1 : 0; const e = t ? 1 : 0; return a === e ? (e ? "hit" : "ok") : e ? "miss" : "extra"; });
+  const nT = target.filter(Boolean).length, nA = answer.filter(Boolean).length;
+  const correct = cells.filter(c => c === "hit").length;
+  const recall = nT ? correct / nT : 1, precision = nA ? correct / nA : nT ? 0 : 1;
+  const score = Math.round(100 * (0.6 * recall + 0.4 * precision));
+  return { score, cells, correct, missed: cells.filter(c => c === "miss").length, extra: cells.filter(c => c === "extra").length, nT, nA };
+}
+// ── Banco de ítems escalable: generadores por categoría + blueprint + refuerzo adaptativo ──
+type EvMastery = Record<string, { ok: number; n: number }>;
+function evLoadMastery(): EvMastery { try { const r = localStorage.getItem(EV_MKEY); const o = r ? JSON.parse(r) : {}; return o && typeof o === "object" ? o : {}; } catch { return {}; } }
+function evSaveMastery(m: EvMastery) { try { localStorage.setItem(EV_MKEY, JSON.stringify(m)); } catch {} }
+const EV_BLUEPRINT: Record<number, Record<EvCat, number>> = {
+  1: { figuras: 3, duraciones: 2, conteo: 2, lectura: 3, estructura: 0.5 },
+  2: { figuras: 2, duraciones: 3, conteo: 3, lectura: 2, estructura: 1 },
+  3: { figuras: 1.5, duraciones: 3, conteo: 3, lectura: 2.5, estructura: 2 },
+  4: { figuras: 1, duraciones: 3, conteo: 2.5, lectura: 2.5, estructura: 3 },
+};
+function buildEvTest(ex: EvExercise, seed: number, level: number, nItems: number, mastery: EvMastery): EvQ[] {
+  const rng = evRng(seed ^ 0x9e3779b9);
+  const pick = <T,>(a: T[]): T => a[Math.floor(rng() * a.length)];
+  const m0 = ex.sm.segs[0]?.meter ?? makeMeter(4, 4, 4, 1);
+  const effIdx = m0.effIdx;
+  const guideLen = m0.k > 1 ? m0.k : m0.compound ? 3 : Math.min(8, m0.unitSteps);
+  const guide = Array.from({ length: guideLen }, (_, i) => countLabel(i, m0));
+  const seg0 = ex.sm.segs[0];
+  const slice = Array.from({ length: seg0.steps }, (_, i) => (ex.track.steps[seg0.start + i] ? 1 : 0));
+  const onsets0 = slice.map((s, i) => (s ? i : -1)).filter(i => i >= 0);
+  const noteFigs = Array.from(new Set(ex.notation.filter(e => e.type === "note").map(e => e.figure)));
+  const restFigs = Array.from(new Set(ex.notation.filter(e => e.type === "rest" && !e.measureRest).map(e => e.figure)));
+  const useFigs = noteFigs.length ? noteFigs : (["quarter", "eighth"] as Figure[]);
+  const shuffle = (correct: string, pool: string[]) => {
+    const set = Array.from(new Set(pool.filter(x => x !== correct)));
+    const opts = [correct];
+    while (opts.length < 4 && set.length) opts.push(set.splice(Math.floor(rng() * set.length), 1)[0]);
+    let n = 1; while (opts.length < 4) opts.push(`opción ${n++}`);
+    for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+    return { options: opts, answer: opts.indexOf(correct) };
+  };
+  const stepsTxt = (n: number) => `${n} ${n === 1 ? "paso" : "pasos"}`;
+  const figName = (f: Figure, dotted = false) => `${FIGURE_NAMES[f]}${dotted ? " con puntillo" : ""}`;
+  const gens: { cat: EvCat; diff: 1 | 2 | 3; make: () => EvQ | null }[] = [
+    { cat: "figuras", diff: 1, make: () => { const f = pick(useFigs); const s = shuffle(FIGURE_NAMES[f], useFigs.concat(FIGURE_ORDER.slice(0, 5)).map(x => FIGURE_NAMES[x])); return { prompt: "¿Qué figura es esta?", cat: "figuras", diff: 1, fig: f, ...s, explain: `Es una ${FIGURE_NAMES[f]}: dura ${stepsTxt(figureSteps(f, false, effIdx))} en esta cuadrícula (1 paso = ${FIGURE_NAMES[FIGURE_ORDER[effIdx]]}).` }; } },
+    { cat: "figuras", diff: 1, make: () => { const f = pick(restFigs.length ? restFigs : useFigs); const s = shuffle("Silencio de " + FIGURE_NAMES[f], (restFigs.length ? restFigs : useFigs).concat(FIGURE_ORDER.slice(0, 5)).map(x => "Silencio de " + FIGURE_NAMES[x])); return { prompt: "Este signo indica…", cat: "figuras", diff: 1, fig: f, rest: true, ...s, explain: `Es el silencio de ${FIGURE_NAMES[f]}: se cuenta, dura ${stepsTxt(figureSteps(f, false, effIdx))} y no se golpea.` }; } },
+    { cat: "duraciones", diff: 1, make: () => { const f = pick(useFigs); const st = figureSteps(f, false, effIdx); const s = shuffle(stepsTxt(st), [stepsTxt(st * 2), stepsTxt(Math.max(1, st / 2)), stepsTxt(st + 1), stepsTxt(st * 4)]); return { prompt: `¿Cuántos pasos ocupa una ${FIGURE_NAMES[f]} aquí?`, cat: "duraciones", diff: 1, fig: f, ...s, explain: `1 paso = ${FIGURE_NAMES[FIGURE_ORDER[effIdx]]}. La ${FIGURE_NAMES[f]} ocupa ${st}.` }; } },
+    { cat: "duraciones", diff: 2, make: () => { const dottedEl = ex.notation.find(e => e.dotted); const f = dottedEl?.figure ?? (Number.isInteger(m0.beatSteps * 1.5) ? "quarter" : null); if (!f) return null; const base = figureSteps(f, false, effIdx); const d = base * 1.5; if (!Number.isInteger(d)) return null; const s = shuffle(stepsTxt(d), [stepsTxt(base), stepsTxt(base * 2), stepsTxt(d + 1), stepsTxt(Math.max(1, d - 1))]); return { prompt: `¿Cuántos pasos dura una ${FIGURE_NAMES[f]} con puntillo aquí?`, cat: "duraciones", diff: 2, fig: f, dotted: true, ...s, explain: `El puntillo añade la mitad: ${base} + ${base / 2} = ${d} pasos.` }; } },
+    { cat: "duraciones", diff: 2, make: () => { const avail = FIGURE_ORDER.slice(0, effIdx + 1); if (avail.length < 2) return null; const bi = Math.floor(rng() * (avail.length - 1)); const si = bi + 1 + Math.floor(rng() * (avail.length - bi - 1)); const big = avail[bi], small = avail[si]; const ratio = figureSteps(big, false, effIdx) / figureSteps(small, false, effIdx); if (!Number.isInteger(ratio) || ratio < 2 || ratio > 16) return null; const s = shuffle(String(ratio), [String(ratio * 2), String(Math.max(1, ratio / 2)), String(ratio + 1), String(ratio + 2)]); return { prompt: `¿Cuántas ${FIGURE_PLURAL[small]} equivalen a una ${FIGURE_NAMES[big]}?`, cat: "duraciones", diff: 2, ...s, explain: `${FIGURE_NAMES[big]} = ${figureSteps(big, false, effIdx)} pasos; ${FIGURE_NAMES[small]} = ${figureSteps(small, false, effIdx)}. Caben ${ratio}.` }; } },
+    { cat: "duraciones", diff: 2, make: () => m0.compound ? { prompt: "Este compás es compuesto. ¿Cuántas corcheas forman un pulso?", cat: "duraciones", diff: 2, ...shuffle("3", ["2", "4", "6"]), explain: `En ${m0.beats}/${m0.division} el pulso se agrupa de a 3 corcheas: se cuenta «1 · la · li».` } : null },
+    { cat: "conteo", diff: 1, make: () => { const gi = 1 + Math.floor(rng() * Math.max(1, guideLen - 1)); const gs = guide[gi] ?? "y"; const s = shuffle(gs, guide.concat(["e", "a", "la", "li"])); return { prompt: `En ${ex.timeSig.beats}/${ex.timeSig.division}, ¿qué sílaba cae en la posición ${gi + 1} del pulso?`, cat: "conteo", diff: 1, ...s, explain: `El conteo es ${guide.join(" · ")}. La posición ${gi + 1} se cuenta «${gs}».` }; } },
+    { cat: "conteo", diff: 2, make: () => { if (onsets0.length < 2) return null; const k = 1 + Math.floor(rng() * onsets0.length); const pos = onsets0[k - 1]; const sy = countLabel(pos, m0); const s = shuffle(sy, guide.concat(["e", "a", "la", "li"])); return { prompt: `Mira el compás: ¿en qué sílaba cae el ${k}.º golpe?`, cat: "conteo", diff: 2, steps: slice, ...s, explain: `El golpe ${k} está en la posición ${pos + 1} del compás: se cuenta «${sy}». Cuenta toda la cuadrícula en voz alta antes de responder.` }; } },
+    { cat: "lectura", diff: 1, make: () => { const n = onsets0.length; const s = shuffle(String(n), [String(Math.max(0, n - 1)), String(n + 1), String(n + 2), String(Math.max(0, n - 2))]); return { prompt: "¿Cuántos golpes tiene este compás?", cat: "lectura", diff: 1, steps: slice, ...s, explain: `Hay ${n} golpes; los huecos son silencios y no se tocan.` }; } },
+    { cat: "lectura", diff: 2, make: () => { const half = Math.max(1, Math.floor(seg0.steps / 2)); const first = rng() < 0.5; const sub = first ? slice.slice(0, half) : slice.slice(half); const n = sub.filter(Boolean).length; const s = shuffle(String(n), [String(n + 1), String(Math.max(0, n - 1)), String(n + 2)]); return { prompt: `¿Cuántos golpes caen en la ${first ? "primera" : "segunda"} mitad del compás?`, cat: "lectura", diff: 2, steps: slice, ...s, explain: `La ${first ? "primera" : "segunda"} mitad contiene ${n} golpes. Cuenta por pulsos, no de memoria.` }; } },
+    { cat: "lectura", diff: 2, make: () => { const rests = ex.notation.filter(e => e.segIdx === 0 && e.type === "rest" && !e.measureRest); if (!rests.length) return null; const longest = rests.reduce((a, b) => ((b.endStep - b.startStep) > (a.endStep - a.startStep) ? b : a)); const d = longest.endStep - longest.startStep; const correct = `${FIGURE_NAMES[longest.figure]}${longest.dotted ? " con puntillo" : ""} (${stepsTxt(d)})`; const pool = rests.map(r => `${FIGURE_NAMES[r.figure]}${r.dotted ? " con puntillo" : ""} (${stepsTxt(r.endStep - r.startStep)})`).concat(FIGURE_ORDER.slice(0, 5).map(f => `${FIGURE_NAMES[f]} (${stepsTxt(figureSteps(f, false, effIdx))})`)); const s = shuffle(correct, pool); return { prompt: "¿Cuál es el silencio más largo de este compás?", cat: "lectura", diff: 2, steps: slice, ...s, explain: `El silencio más largo dura ${d} pasos: ${correct}. Los silencios se cuentan igual que las notas.` }; } },
+    { cat: "estructura", diff: 2, make: () => { const cands = [m0.beatSteps, m0.beatSteps / 2, m0.beatSteps * 1.5].filter(d => Number.isInteger(d) && d >= 1 && d < seg0.steps); if (!cands.length) return null; const d = pick(cands); const used = seg0.steps - d; let name: string | null = null; for (const f of FIGURE_ORDER) { if (figureSteps(f, false, effIdx) === d) { name = FIGURE_NAMES[f]; break; } if (figureSteps(f, false, effIdx) * 1.5 === d) { name = FIGURE_NAMES[f] + " con puntillo"; break; } } if (!name) return null; const pool = FIGURE_ORDER.slice(0, 5).map(f => FIGURE_NAMES[f]).concat(FIGURE_ORDER.slice(0, 4).map(f => FIGURE_NAMES[f] + " con puntillo")); const s = shuffle(name, pool); return { prompt: `A este compás de ${ex.timeSig.beats}/${ex.timeSig.division} le falta el final. ¿Qué figura completa el compás?`, cat: "estructura", diff: 2, steps: slice.slice(0, used), ...s, explain: `El compás tiene ${seg0.steps} pasos y ya hay ${used}: faltan ${d} = ${name}.` }; } },
+    { cat: "estructura", diff: 3, make: () => { const M = Math.min(4, ex.sm.segs.length); if (M < 2) return null; const grids = ex.sm.segs.slice(0, M).map(seg => ({ label: `Compás ${seg.idx + 1}`, steps: Array.from({ length: seg.steps }, (_, i) => (ex.track.steps[seg.start + i] ? 1 : 0)), bs: seg.meter.beatSteps })); const per = grids.map(g => g.steps.filter(Boolean).length); const total = per.reduce((a, b) => a + b, 0); if (total < 3) return null; const k = 1 + Math.floor(rng() * total); let acc = 0, mi = 0; for (let i = 0; i < M; i++) { acc += per[i]; if (k <= acc) { mi = i; break; } } const s = shuffle(String(mi + 1), Array.from({ length: M + 1 }, (_, i) => String(i + 1))); return { prompt: `¿En qué compás cae el ${k}.º golpe del patrón?`, cat: "estructura", diff: 3, grids, ...s, explain: `Golpes por compás: ${per.map((n, i) => `${i + 1}→${n}`).join(" · ")}. El ${k}.º cae en el compás ${mi + 1}.` }; } },
+  ];
+  const pool: { q: EvQ; w: number }[] = [];
+  const seen = new Set<string>();
+  const lv = clamp(level, 1, 4);
+  const weak = (c: EvCat) => { const m = mastery[c]; return m && m.n >= 3 ? clamp(1 - m.ok / m.n, 0, 1) : 0.45; };
+  for (const g of gens) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const q = g.make();
+      if (!q) break;
+      const key = q.prompt + "|" + q.answer;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const diffFit = 1 - 0.18 * Math.abs(q.diff - clamp(lv, 1, 3));
+      pool.push({ q, w: EV_BLUEPRINT[lv][q.cat] * (0.6 + weak(q.cat)) * diffFit });
+      break;
+    }
+  }
+  const out: EvQ[] = [];
+  const n = Math.min(nItems, pool.length);
+  while (out.length < n && pool.length) {
+    const total = pool.reduce((a, p) => a + p.w, 0);
+    let r = rng() * total, idx = 0;
+    for (let i = 0; i < pool.length; i++) { r -= pool[i].w; if (r <= 0) { idx = i; break; } }
+    out.push(pool.splice(idx, 1)[0].q);
+  }
+  return out;
+}
+function evLoadHist(): EvSession[] { try { const r = localStorage.getItem(EV_HKEY); const a = r ? JSON.parse(r) : []; return Array.isArray(a) ? a : []; } catch { return []; } }
+function evSaveHist(a: EvSession[]) { try { localStorage.setItem(EV_HKEY, JSON.stringify(a.slice(0, 60))); } catch {} }
+function evLoadCal(): Record<string, number> { try { const r = localStorage.getItem(EV_CKEY); return r ? JSON.parse(r) : {}; } catch { return {}; } }
+function evSaveCal(o: Record<string, number>) { try { localStorage.setItem(EV_CKEY, JSON.stringify(o)); } catch {} }
+function evDownload(name: string, blob: Blob) { const u = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
+function evCSV(rows: EvSession[]) {
+  const head = ["fecha", "herramienta", "puntaje", "nivel", "compas", "bpm", "semilla", "colores", "silabas", "pulsos", "zebra", "nombres", "escala", "detalle"];
+  const lines = rows.map(r => [new Date(r.at).toISOString(), r.tool, r.score, r.level, r.meter, r.bpm, r.seed, r.cond.colors ? 1 : 0, r.cond.syllables ? 1 : 0, r.cond.ticks ? 1 : 0, r.cond.zebra ? 1 : 0, r.cond.names ? 1 : 0, r.cond.scale, `"${r.extra.replace(/"/g, '""')}"`].join(","));
+  return new Blob([head.join(",") + "\n" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+}
+// ── Micrófono: worklet con guarda espectral opcional + fallback ──
+const sensToMin = (s: number) => 0.006 + (100 - s) * 0.0007;
+const MIC_WORKLET_SRC = `
+class NexusOnset extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.floor = 0.004; this.prev = 0; this.last = -1; this.min = 0.03; this.refr = 0.05; this.guard = 0; this.n = 0;
+    this.hpPrev = 0; this.xPrev = 0;
+    this.port.onmessage = e => { const d = e.data || {}; if (d.min !== undefined) this.min = d.min; if (d.refr !== undefined) this.refr = d.refr; if (d.guard !== undefined) this.guard = d.guard; };
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let peak = 0, sum = 0, hi = 0, pi = 0;
+    for (let i = 0; i < ch.length; i++) {
+      const x = ch[i]; const a = Math.abs(x);
+      if (a > peak) { peak = a; pi = i; }
+      sum += x * x;
+      const hp = 0.72 * (this.hpPrev + x - this.xPrev);
+      this.hpPrev = hp; this.xPrev = x;
+      hi += hp * hp;
+    }
+    const rms = Math.sqrt(sum / ch.length);
+    const thr = Math.max(this.floor * 4.2, this.min);
+    const t = currentTime;
+    const bright = !this.guard || sum < 1e-9 || hi > 0.16 * sum;
+    if (bright && peak > thr && (peak > this.prev * 1.35 || peak > thr * 1.9) && t - this.last > this.refr) {
+      this.last = t;
+      this.port.postMessage({ type: "onset", t: t + pi / sampleRate });
+    }
+    this.prev = peak;
+    if (peak < thr) this.floor = this.floor * 0.995 + rms * 0.005;
+    if ((this.n++ & 3) === 0) this.port.postMessage({ type: "level", v: rms });
+    return true;
+  }
+}
+registerProcessor("nexus-onset", NexusOnset);
+`;
+// ── Pentagrama de evaluación con veredictos ──
+const EvStaff = memo(function EvStaff({ ex, cond, report, api, hidden, hiddenTitle, countMode }: { ex: EvExercise; cond: ReadingView; report: EvReport | null; api: EvalApi; hidden: boolean; hiddenTitle?: string; countMode: CountStyle }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const playRef = useRef<HTMLDivElement>(null);
+  const sysRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const offRef = useRef<{ left: number; top: number }[]>([]);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = wrapRef.current; if (!el) return;
+    setWidth(el.clientWidth || 0);
+    const ro = new ResizeObserver(en => { const w = Math.floor(en[0].contentRect.width); setWidth(p => (Math.abs(p - w) > 1 ? w : p)); });
+    ro.observe(el); return () => ro.disconnect();
+  }, [hidden]);
+  const layout = useMemo(() => (width > 40 ? buildScoreLayout(ex.notation, ex.sm, width) : null), [ex, width]);
+  const posMap = useMemo(() => { const m = new Map<number, { si: number; headX: number }>(); layout?.systems.forEach((s, si) => s.measures.forEach(me => me.slots.forEach(sl => m.set(sl.idx, { si, headX: sl.headX })))); return m; }, [layout]);
+  const lookup = useMemo(() => (layout ? buildPartLookup(layout, ex.sm.totalSteps) : null), [layout, ex.sm.totalSteps]);
+  useLayoutEffect(() => { offRef.current = (layout?.systems ?? []).map((_, i) => { const el = sysRefs.current[i]; return el ? { left: el.offsetLeft, top: el.offsetTop } : { left: 0, top: 0 }; }); }, [layout]);
+  const lkRef = useRef(lookup); lkRef.current = lookup;
+  useEffect(() => api.onFrame(f => {
+    const el = playRef.current; const L = lkRef.current; if (!el || !L) return;
+    if (f.step < 0 || f.intStep < 0) { el.style.opacity = "0"; return; }
+    const idx = L.byStep[f.intStep]; if (idx < 0) return;
+    const dur = L.end[idx] - L.start[idx];
+    const rel = clamp((f.step - L.start[idx]) / Math.max(1, dur), 0, 1);
+    const off = offRef.current[L.si[idx]];
+    if (off) { el.style.opacity = f.playing ? "1" : "0.45"; el.style.transform = `translate(${off.left + L.x[idx] + rel * L.w[idx]}px, ${off.top + SC.PLAY_TOP}px)`; }
+  }), [api]);
+  const verdictByStep = useMemo(() => { const m = new Map<number, EvHit>(); report?.hits.forEach(h => m.set(h.step, h)); return m; }, [report]);
+  const effIdx = ex.sm.segs[0]?.meter.effIdx ?? 4;
+  return (
+    <div className="relative bg-[#fdfcf8] text-zinc-900 rounded-xl border border-zinc-300 shadow-[0_10px_40px_-14px_rgba(0,0,0,.55)] px-3 py-4 sm:px-6 sm:py-5 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">{ex.source === "current" ? "Patrón actual" : `Ejercicio · semilla ${ex.seed.toString(36)}`}</span>
+        <span className="flex items-center gap-1 font-serif text-sm font-bold"><FigureIcon figure="quarter" size={14} /> = {ex.bpm}</span>
+      </div>
+      <div className="text-center font-serif text-xl font-bold tracking-wide">{hidden ? (hiddenTitle ?? "Dictado rítmico") : ex.label}</div>
+      <div className="text-center text-[10px] uppercase tracking-[0.25em] text-zinc-500 mb-3">{ex.timeSig.beats}/{ex.timeSig.division} · {ex.measures} {compasesWord(ex.measures)} · lectura rítmica</div>
+      {hidden ? (
+        <div className="h-[150px] flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-zinc-300 bg-zinc-100/70">
+          <span className="text-3xl">👂</span>
+          <span className="text-sm font-bold text-zinc-500">{hiddenTitle ? "Repítelo de memoria con el clic o el micrófono" : "Escucha y escribe el patrón abajo"}</span>
+          <span className="text-[11px] text-zinc-400">La partitura se revela al terminar o al pedir la respuesta</span>
+        </div>
+      ) : (
+        <div ref={wrapRef} className="w-full">
+          {layout?.systems.map((sys, si) => (
+            <div key={si} ref={el => { sysRefs.current[si] = el; }}>
+              <svg width={sys.width} height={SC.SYS_H} viewBox={`0 0 ${sys.width} ${SC.SYS_H}`} className="block max-w-none select-none">
+                <StaffContent measures={sys.measures} notation={ex.notation} posMap={posMap} si={si} sysLeft={sys.left} sysWidth={sys.width} sysStart={sys.start} sysCount={sys.count} effIdx={effIdx} xStyle={X_HEADS.has(ex.track.type)} showFirstMeter={si === 0} cuts={ex.track.cuts} isLastSystem={si === layout.systems.length - 1} loopEnabled={false} loopStart={1} loopEnd={ex.measures} countMode={countMode} />
+                {cond.names && sys.measures.flatMap(me => me.slots.filter(sl => !sl.el.tied).map(sl => <text key={`n${sl.idx}`} x={sl.headX} y={SC.COUNT_Y + 16} textAnchor="middle" fontSize={8.5} fontWeight={700} fill="#a1a1aa">{sl.el.measureRest ? "compás" : FIGURE_NAMES[sl.el.figure]}{sl.el.dotted ? " ·" : ""}</text>))}
+                {report && sys.measures.flatMap(me => me.slots.map(sl => {
+                  const h = verdictByStep.get(sl.el.onsetStep);
+                  if (!h || sl.el.type !== "note" || sl.el.tied) return null;
+                  const c = EV_VERDICT[h.v].c;
+                  return (<g key={`v${sl.idx}`} pointerEvents="none">
+                    <circle cx={sl.headX} cy={SC.STAFF_Y} r={13} fill="none" stroke={c} strokeWidth={2.6} opacity={0.9} />
+                    <text x={sl.headX} y={SC.PLAY_TOP - 4} textAnchor="middle" fontSize={10} fontWeight={800} fill={c}>{h.err === null ? "✕" : `${h.err > 0 ? "+" : ""}${Math.round(h.err * 1000)}`}</text>
+                  </g>);
+                }))}
+              </svg>
+            </div>
+          ))}
+        </div>
+      )}
+      <div ref={playRef} className="absolute left-0 top-0 w-[3px] rounded-full bg-amber-500 pointer-events-none opacity-0" style={{ height: SC.PLAY_H, boxShadow: "0 0 10px rgba(245,158,11,.9)" }} />
+    </div>
+  );
+});
+// ── Suite de evaluación ──
+function EvalSuite({ api, onClose }: { api: EvalApi; onClose: () => void }) {
+  const [tool, setTool] = useState<EvalTool>("read");
+  const [level, setLevel] = useState(1);
+  const [beats, setBeats] = useState(4);
+  const [division, setDivision] = useState(4);
+  const [measures, setMeasures] = useState(4);
+  const [bpm, setBpm] = useState(76);
+  const [density, setDensity] = useState(58);
+  const [tol, setTol] = useState("normal");
+  const [input, setInput] = useState<"tap" | "mic">("tap");
+  const [micRoute, setMicRoute] = useState<MicRoute>("phones");
+  const [sens, setSens] = useState(55);
+  const [listenModel, setListenModel] = useState(true);
+  const [metro, setMetro] = useState(true);
+  const [liveFb, setLiveFb] = useState(false);
+  const [countStyle, setCountStyle] = useState<CountStyle>("syll");
+  const [hideExec, setHideExec] = useState(true);
+  const [nQ, setNQ] = useState(8);
+  const [cond, setCond] = useState<ReadingView>({ ...DEFAULT_VIEW });
+  const [seed, setSeed] = useState(() => evSeed());
+  const [ex, setEx] = useState<EvExercise | null>(null);
+  const [phase, setPhase] = useState<"idle" | "preview" | "eval" | "calib" | "done">("idle");
+  const [report, setReport] = useState<EvReport | null>(null);
+  const [taps, setTaps] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [liveMsg, setLiveMsg] = useState("");
+  const [liveChip, setLiveChip] = useState(-1);
+  const [liveCount, setLiveCount] = useState(0);
+  const [dictAns, setDictAns] = useState<number[]>([]);
+  const [dictRep, setDictRep] = useState<ReturnType<typeof dictScore> | null>(null);
+  const [reveal, setReveal] = useState(false);
+  const [listens, setListens] = useState(0);
+  const [qs, setQs] = useState<EvQ[]>([]);
+  const [qi, setQi] = useState(0);
+  const [qAns, setQAns] = useState<(number | null)[]>([]);
+  const [mastery, setMastery] = useState<EvMastery>({});
+  const [hist, setHist] = useState<EvSession[]>([]);
+  const [showHist, setShowHist] = useState(false);
+  const [calMsg, setCalMsg] = useState("");
+  const [micOn, setMicOn] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micMode, setMicMode] = useState<"worklet" | "raf" | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [flash, setFlash] = useState(0);
+  const apiRef = useRef(api); apiRef.current = api;
+  const exRef = useRef(ex); exRef.current = ex;
+  const phaseRef = useRef(phase); phaseRef.current = phase;
+  const toolRef = useRef(tool); toolRef.current = tool;
+  const t0Ref = useRef(0); const tapsRef = useRef<number[]>([]); const startedRef = useRef(false);
+  const timersRef = useRef<number[]>([]); const rafRef = useRef(0);
+  const micSeqRef = useRef(0);
+  const micRef = useRef<{ stream: MediaStream; nodes: AudioNode[]; node: AudioWorkletNode | null; an: AnalyserNode | null; buf: Float32Array } | null>(null);
+  const micModuleRef = useRef<Promise<void> | null>(null);
+  const micStateRef = useRef({ floor: 0.004, prev: 0, last: 0, hpPrev: 0, xPrev: 0 });
+  const condRef = useRef(cond); condRef.current = cond;
+  const tolRef = useRef(tol); tolRef.current = tol;
+  const liveRef = useRef(liveFb); liveRef.current = liveFb;
+  const inputRef = useRef(input); inputRef.current = input;
+  const routeRef = useRef(micRoute); routeRef.current = micRoute;
+  const sensRef = useRef(sens); sensRef.current = sens;
+  const masteryRef = useRef(mastery); masteryRef.current = mastery;
+  const liveChipRef = useRef(-1); const lastCountRef = useRef(0);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const chipEls = useRef<(HTMLDivElement | null)[]>([]);
+  const clearTimers = () => { timersRef.current.forEach(t => window.clearTimeout(t)); timersRef.current = []; };
+  const later = (fn: () => void, ms: number) => { const t = window.setTimeout(fn, ms); timersRef.current.push(t); return t; };
+  const calKey = () => (inputRef.current === "mic" ? `mic-${routeRef.current}` : "tap");
+  const offsetMs = () => (evLoadCal()[calKey()] ?? 0);
+  const saveSession = useCallback((t: EvalTool, score: number, extra: string) => {
+    const e = exRef.current; if (!e) return;
+    const s: EvSession = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, at: Date.now(), tool: t, score, level: e.level, meter: `${e.timeSig.beats}/${e.timeSig.division}`, bpm: e.bpm, seed: e.seed, cond: { ...condRef.current }, extra };
+    setHist(h => { const n = [s, ...h].slice(0, 60); evSaveHist(n); return n; });
+  }, []);
+  const chips = useMemo(() => {
+    if (!ex) return [] as { idx: number; type: "note" | "rest"; figure: Figure; dotted: boolean; syll: string; beat: number; measure: number; start: number; end: number; k: number }[];
+    const out: { idx: number; type: "note" | "rest"; figure: Figure; dotted: boolean; syll: string; beat: number; measure: number; start: number; end: number; k: number }[] = [];
+    ex.notation.forEach((el, idx) => {
+      if (el.tied) return;
+      const seg = ex.sm.segs[el.segIdx] ?? ex.sm.segs[0];
+      const inSeg = el.startStep - seg.start;
+      out.push({ idx, type: el.type, figure: el.figure, dotted: el.dotted, syll: countLabel(inSeg, seg.meter), beat: Math.floor(inSeg / seg.meter.beatSteps) + 1, measure: seg.idx + 1, start: el.startStep, end: el.endStep, k: el.tuplet?.k ?? 0 });
+    });
+    return out;
+  }, [ex]);
+  const chipOfStep = useMemo(() => {
+    const a = new Int32Array(Math.max(1, ex?.sm.totalSteps ?? 1)).fill(-1);
+    chips.forEach((c, i) => { for (let s = c.start; s < c.end && s < a.length; s++) a[s] = i; });
+    for (let s = 1; s < a.length; s++) if (a[s] < 0) a[s] = a[s - 1];
+    return a;
+  }, [chips, ex]);
+  const chipsRef = useRef(chips); chipsRef.current = chips;
+  const chipOfStepRef = useRef(chipOfStep); chipOfStepRef.current = chipOfStep;
+  useEffect(() => { liveChipRef.current = -1; setLiveChip(-1); lastCountRef.current = 0; setLiveCount(0); }, [ex]);
+  useEffect(() => {
+    const c = stripRef.current; const el = chipEls.current[liveChip];
+    if (!c || !el) return;
+    c.scrollTo({ left: Math.max(0, el.offsetLeft - c.clientWidth / 2 + el.clientWidth / 2), behavior: "smooth" });
+  }, [liveChip]);
+  useEffect(() => {
+    apiRef.current.enter();
+    setHist(evLoadHist());
+    setMastery(evLoadMastery());
+    const e = buildEvalExercise(1, evSeed(), { beats: 4, division: 4, measures: 4, bpm: 76, density: 58, condition: { ...DEFAULT_VIEW } });
+    setSeed(e.seed); setEx(e); apiRef.current.load(e);
+    setMuted(apiRef.current.isMuted());
+    return () => { micSeqRef.current++; clearTimers(); cancelAnimationFrame(rafRef.current); stopMic(); apiRef.current.stop(); apiRef.current.exit(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!ex || phase === "eval" || phase === "preview" || phase === "calib") return;
+    const t = window.setTimeout(() => {
+      const e = buildEvalExercise(level, seed, { beats, division, measures, bpm, density, condition: cond });
+      setEx(e); apiRef.current.load(e); setReport(null); setDictRep(null); setReveal(false); setDictAns(new Array(e.sm.totalSteps).fill(0)); setQs([]); setQi(0); setQAns([]); setPhase("idle");
+    }, 160);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [level, seed, beats, division, measures, bpm, density]);
+  useEffect(() => { apiRef.current.setView(cond); }, [cond]);
+  useEffect(() => {
+    if (ex && tool === "dict") { setDictAns(new Array(ex.sm.totalSteps).fill(0)); setDictRep(null); setReveal(false); setListens(0); }
+    if (tool === "test" && ex) { const items = buildEvTest(ex, seed, level, nQ, masteryRef.current); setQs(items); setQi(0); setQAns(new Array(items.length).fill(null)); }
+    if (tool === "exec") { setReport(null); setListens(0); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool, ex, seed, nQ]);
+  useEffect(() => api.onFrame(f => {
+    if (f.countIn !== lastCountRef.current) { lastCountRef.current = f.countIn; setLiveCount(f.countIn); }
+    const e = exRef.current;
+    if (e && f.intStep >= 0) {
+      const ci = chipOfStepRef.current[f.intStep] ?? -1;
+      if (ci >= 0 && ci !== liveChipRef.current) { liveChipRef.current = ci; setLiveChip(ci); }
+    }
+    const ph = phaseRef.current;
+    if (ph === "eval" || ph === "calib") {
+      if (f.playing || f.countIn > 0) startedRef.current = true;
+      if (startedRef.current && !f.playing && f.countIn === 0) finalize();
+      if (t0Ref.current) setElapsed(Math.max(0, (now() - t0Ref.current) / 1000));
+    }
+  }), [api]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stopMic = () => {
+    cancelAnimationFrame(rafRef.current);
+    const m = micRef.current;
+    if (m) {
+      try {
+        m.stream.getTracks().forEach(t => t.stop());
+        if (m.node) m.node.port.onmessage = null;
+        m.nodes.forEach(n => { try { n.disconnect(); } catch {} });
+      } catch {}
+      micRef.current = null;
+    }
+    setMicOn(false); setMicLevel(0); setMicMode(null);
+  };
+  const registerTap = useCallback((ts: number) => {
+    const ph = phaseRef.current;
+    if (ph !== "eval" && ph !== "calib") return;
+    tapsRef.current.push(ts);
+    setTaps(tapsRef.current.length);
+    setFlash(v => v + 1);
+    if (liveRef.current && ph === "eval" && exRef.current && t0Ref.current) {
+      const rel = (ts - t0Ref.current) / 1000 - (evLoadCal()[inputRef.current === "mic" ? `mic-${routeRef.current}` : "tap"] ?? 0) / 1000;
+      let best = Infinity, bs = "", bt = 0;
+      exRef.current.expected.forEach(e => { const d = Math.abs(rel - e.t); if (d < best) { best = d; bs = e.syll; bt = e.t; } });
+      setLiveMsg(best < 0.25 ? `${bs} · ${rel - bt > 0 ? "+" : ""}${Math.round((rel - bt) * 1000)} ms` : "fuera de pulso");
+    }
+  }, []);
+  const finalize = useCallback(() => {
+    const ph = phaseRef.current;
+    if (ph !== "eval" && ph !== "calib") return;
+    clearTimers();
+    apiRef.current.stop();
+    const e = exRef.current;
+    const rel = tapsRef.current.map(t => (t - t0Ref.current) / 1000);
+    const key = inputRef.current === "mic" ? `mic-${routeRef.current}` : "tap";
+    const off0 = evLoadCal()[key] ?? 0;
+    if (ph === "calib") {
+      const beatSec = 60 / (e?.bpm ?? 90);
+      const errs: number[] = [];
+      rel.forEach(r => { if (r < -0.3) return; const k = Math.round(r / beatSec); if (k < 0) return; errs.push(r - k * beatSec); });
+      if (errs.length < 6) { setCalMsg(`Faltan pulsos (${errs.length}/6). Inténtalo de nuevo siguiendo el clic.`); setPhase("done"); return; }
+      const off = Math.round(evMedian(errs) * 1000);
+      const cal = evLoadCal(); cal[key] = off; evSaveCal(cal);
+      const routeTxt = inputRef.current === "mic" ? (routeRef.current === "phones" ? "micrófono con audífonos" : "micrófono en altavoces") : "tap";
+      setCalMsg(`Calibrado: ${off > 0 ? "+" : ""}${off} ms para ${routeTxt}. Se aplicará a tus lecturas y ejecuciones en este modo.`);
+      setPhase("done");
+      return;
+    }
+    if (!e) { setPhase("done"); return; }
+    const obs = rel.map(r => r - off0 / 1000).filter(r => r > -0.35).sort((a, b) => a - b);
+    const rep = scoreEval(e, obs, EV_TOL[tolRef.current].cap);
+    setReport(rep); setPhase("done");
+    saveSession(toolRef.current === "exec" ? "exec" : "read", rep.score, `bias ${Math.round(rep.bias)}ms · σ ${Math.round(rep.stability)}ms · ${rep.nObs} taps · ${key}`);
+  }, [saveSession]);
+  const beginEval = useCallback(async () => {
+    tapsRef.current = []; setTaps(0); setElapsed(0); setLiveMsg(""); startedRef.current = false;
+    liveChipRef.current = -1; setLiveChip(-1); lastCountRef.current = 0; setLiveCount(0);
+    setPhase("eval"); phaseRef.current = "eval";
+    try {
+      const info = await apiRef.current.play("eval", metro);
+      t0Ref.current = info.t0;
+      later(() => finalize(), (info.countIn + info.total + 0.8) * 1000);
+    } catch { apiRef.current.toast("No se pudo iniciar el audio"); setPhase("idle"); }
+  }, [metro, finalize]);
+  const startRead = useCallback(async () => {
+    if (phase === "eval" || phase === "preview" || phase === "calib") return;
+    setReport(null); setCalMsg("");
+    if (listenModel) {
+      setPhase("preview"); phaseRef.current = "preview";
+      try {
+        const info = await apiRef.current.play("preview", metro);
+        later(() => { later(() => beginEval(), 900); }, (info.countIn + info.total + 0.35) * 1000);
+      } catch { setPhase("idle"); }
+    } else beginEval();
+  }, [phase, listenModel, metro, beginEval]);
+  const startExec = useCallback(async (withModel: boolean) => {
+    if (phase === "eval" || phase === "preview" || phase === "calib") return;
+    setReport(null); setCalMsg("");
+    if (!withModel) { beginEval(); return; }
+    setPhase("preview"); phaseRef.current = "preview"; setListens(l => l + 1);
+    try {
+      const info = await apiRef.current.play("preview", metro);
+      later(() => { later(() => beginEval(), 900); }, (info.countIn + info.total + 0.35) * 1000);
+    } catch { setPhase("idle"); }
+  }, [phase, metro, beginEval]);
+  const startCal = useCallback(async () => {
+    if (phase === "eval" || phase === "preview" || phase === "calib") return;
+    tapsRef.current = []; setTaps(0); startedRef.current = false; setCalMsg("");
+    setPhase("calib"); phaseRef.current = "calib";
+    try {
+      const info = await apiRef.current.play("eval", true);
+      t0Ref.current = info.t0;
+      later(() => finalize(), (info.countIn + Math.min(info.total, 8 * 60 / (exRef.current?.bpm ?? 90)) + 0.6) * 1000);
+    } catch { setPhase("idle"); }
+  }, [phase, finalize]);
+  const cancel = useCallback(() => { clearTimers(); apiRef.current.stop(); setPhase("idle"); phaseRef.current = "idle"; liveChipRef.current = -1; setLiveChip(-1); lastCountRef.current = 0; setLiveCount(0); }, []);
+  const preview = useCallback(async () => {
+    if (phase === "eval" || phase === "calib") return;
+    setPhase("preview"); phaseRef.current = "preview"; setListens(l => l + 1);
+    try { const info = await apiRef.current.play("preview", metro); later(() => setPhase("idle"), (info.countIn + info.total + 0.4) * 1000); } catch { setPhase("idle"); }
+  }, [phase, metro]);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      e.preventDefault();
+      const ph = phaseRef.current;
+      if (ph === "eval" || ph === "calib") registerTap(e.timeStamp || now());
+      else if (ph === "idle" && tool === "read") startRead();
+      else if (ph === "idle" && tool === "exec") startExec(true);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [registerTap, startRead, startExec, tool]);
+  const enableMic = useCallback(async () => {
+    const route = routeRef.current;
+    const seq = ++micSeqRef.current;
+    const ctx = apiRef.current.rawCtx();
+    if (!ctx || !navigator.mediaDevices?.getUserMedia) { apiRef.current.toast("Micrófono no disponible en este navegador"); setInput("tap"); return; }
+    try {
+      await Tone.start();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: route === "speakers"
+          ? { echoCancellation: true, noiseSuppression: false, autoGainControl: false }
+          : { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      if (seq !== micSeqRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
+      const nodes: AudioNode[] = [];
+      const src = ctx.createMediaStreamSource(stream); nodes.push(src);
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = route === "speakers" ? 1500 : 1400; hp.Q.value = 0.7; nodes.push(hp);
+      src.connect(hp);
+      let tail: AudioNode = hp;
+      if (route === "speakers") {
+        for (const [f, g] of [[1660, -26], [3300, -18], [4980, -14]] as [number, number][]) {
+          const notch = ctx.createBiquadFilter(); notch.type = "peaking"; notch.frequency.value = f; notch.Q.value = 9; notch.gain.value = g;
+          tail.connect(notch); tail = notch; nodes.push(notch);
+        }
+      }
+      let node: AudioWorkletNode | null = null;
+      let an: AnalyserNode | null = null;
+      if (ctx.audioWorklet) {
+        try {
+          if (!micModuleRef.current) {
+            const url = URL.createObjectURL(new Blob([MIC_WORKLET_SRC], { type: "application/javascript" }));
+            micModuleRef.current = ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+          }
+          await micModuleRef.current;
+          if (seq !== micSeqRef.current) { stream.getTracks().forEach(t => t.stop()); nodes.forEach(n => { try { n.disconnect(); } catch {} }); return; }
+          node = new AudioWorkletNode(ctx, "nexus-onset");
+          node.port.onmessage = ev => {
+            const d = ev.data;
+            if (d?.type === "onset") registerTap(now() + (d.t - ctx.currentTime) * 1000);
+            else if (d?.type === "level") setMicLevel(p => (Math.abs(p - d.v) > 0.004 ? d.v : p));
+          };
+          node.port.postMessage({ min: sensToMin(sensRef.current), refr: 0.05, guard: route === "speakers" ? 1 : 0 });
+          const mute = ctx.createGain(); mute.gain.value = 0;
+          tail.connect(node); node.connect(mute); mute.connect(ctx.destination);
+          nodes.push(node, mute);
+        } catch { node = null; micModuleRef.current = null; }
+      }
+      const buf = new Float32Array(512);
+      if (!node) {
+        an = ctx.createAnalyser(); an.fftSize = 512; an.smoothingTimeConstant = 0;
+        tail.connect(an); nodes.push(an);
+        micStateRef.current = { floor: 0.004, prev: 0, last: 0, hpPrev: 0, xPrev: 0 };
+      }
+      micRef.current = { stream, nodes, node, an, buf };
+      setMicOn(true); setMicMode(node ? "worklet" : "raf");
+      if (!(evLoadCal()[`mic-${route}`] !== undefined)) apiRef.current.toast(route === "phones" ? "Audífonos puestos: calibra la latencia de este modo" : "Modo altavoces: usa palmas y calibra este modo");
+      if (!node && an) {
+        const a = an;
+        const loop = () => {
+          const m = micRef.current; if (!m || m.an !== a) return;
+          a.getFloatTimeDomainData(m.buf as any);
+          let peak = 0, sum = 0, hi = 0;
+          const st = micStateRef.current;
+          for (let i = 0; i < m.buf.length; i++) {
+            const x = m.buf[i]; const v = Math.abs(x); if (v > peak) peak = v; sum += x * x;
+            const hpv = 0.72 * (st.hpPrev + x - st.xPrev); st.hpPrev = hpv; st.xPrev = x; hi += hpv * hpv;
+          }
+          const rms = Math.sqrt(sum / m.buf.length);
+          const thr = Math.max(st.floor * 4.2, sensToMin(sensRef.current));
+          const t = now();
+          const bright = routeRef.current !== "speakers" || sum < 1e-9 || hi > 0.16 * sum;
+          if (bright && peak > thr && (peak > st.prev * 1.35 || peak > thr * 1.9) && t - st.last > 50) {
+            st.last = t;
+            registerTap(t - (m.buf.length / (ctx.sampleRate * 2)) * 1000);
+          }
+          st.prev = peak;
+          if (peak < thr) st.floor = st.floor * 0.97 + rms * 0.03;
+          setMicLevel(p => (Math.abs(p - rms) > 0.004 ? rms : p));
+          rafRef.current = requestAnimationFrame(loop);
+        };
+        rafRef.current = requestAnimationFrame(loop);
+      }
+    } catch { apiRef.current.toast("Permiso de micrófono denegado · seguimos con tap"); setInput("tap"); stopMic(); }
+  }, [registerTap]);
+  useEffect(() => { if (input === "mic") { stopMic(); enableMic(); } else stopMic(); }, [input, micRoute, enableMic]);
+  useEffect(() => { micRef.current?.node?.port.postMessage({ min: sensToMin(sens) }); }, [sens]);
+  const newSeed = () => { setSeed(evSeed()); setReport(null); setCalMsg(""); };
+  const useCurrent = () => { const e = apiRef.current.current(); if (!e) { apiRef.current.toast("No hay pistas en el secuenciador"); return; } setEx(e); apiRef.current.load(e); setReport(null); setPhase("idle"); setBpm(e.bpm); setMeasures(e.measures); setBeats(e.timeSig.beats); setDivision(e.timeSig.division); };
+  const checkDict = () => { if (!ex) return; const r = dictScore(ex.track.steps, dictAns); setDictRep(r); setReveal(true); saveSession("dict", r.score, `${r.correct}/${r.nT} golpes · ${r.extra} de más`); };
+  const answerQ = (i: number) => {
+    if (qAns[qi] !== null) return;
+    const n = [...qAns]; n[qi] = i; setQAns(n);
+    if (qi === qs.length - 1) {
+      const ok = n.filter((a, k) => a === qs[k].answer).length;
+      const sc = Math.round((ok / qs.length) * 100);
+      const next: EvMastery = { ...masteryRef.current };
+      qs.forEach((q, k) => { const c = next[q.cat] ?? { ok: 0, n: 0 }; c.n++; if (n[k] === q.answer) c.ok++; next[q.cat] = c; });
+      setMastery(next); evSaveMastery(next);
+      const weakest = EV_CATS.filter(c => next[c]?.n >= 2).sort((a, b) => (next[a].ok / next[a].n) - (next[b].ok / next[b].n))[0];
+      saveSession("test", sc, `${ok}/${qs.length} correctas${weakest ? ` · refuerzo: ${EV_CAT_LABEL[weakest]}` : ""}`);
+    }
+  };
+  const busy = phase === "eval" || phase === "preview" || phase === "calib";
+  const railBtn = (on: boolean) => `h-8 px-2.5 rounded-lg text-[11px] font-bold border transition touch-manipulation ${on ? "bg-violet-600 border-violet-600 text-white shadow-[0_0_10px_rgba(139,92,246,.5)]" : "bg-zinc-800 border-zinc-700 text-zinc-400 hover:border-violet-400"}`;
+  const selCls = "w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs font-bold text-zinc-100 focus:outline-none focus:ring-2 focus:ring-violet-500";
+  const qDone = qs.length > 0 && qAns[qs.length - 1] !== null;
+  const testScore = qs.length ? Math.round((qAns.filter((a, k) => a === qs[k]?.answer).length / qs.length) * 100) : 0;
+  const simLabel = (s: number) => s >= 90 ? "Muy parecido" : s >= 75 ? "Parecido" : s >= 60 ? "Aproximado" : "Diferente";
+  const showScore = !(tool === "dict" && !reveal) && !(tool === "exec" && hideExec && phase === "eval");
+  const live = liveChip >= 0 ? chips[liveChip] : null;
+  const captureActive = phase === "eval" || phase === "calib";
+  const chipLabel = (c: { syll: string; beat: number }) => countStyle === "syll" ? c.syll : countStyle === "num" ? String(c.beat) : "";
+  const sessionCats = useMemo(() => {
+    const m = new Map<EvCat, { ok: number; n: number }>();
+    qs.forEach((q, i) => { const c = m.get(q.cat) ?? { ok: 0, n: 0 }; c.n++; if (qAns[i] === q.answer) c.ok++; m.set(q.cat, c); });
+    return Array.from(m, ([cat, v]) => ({ cat, ...v }));
+  }, [qs, qAns]);
+  const renderGrid = (steps: number[], bs: number, keyPrefix: string) => (
+    <div className="flex justify-center gap-1 py-2 flex-wrap">
+      {steps.map((s, i) => <span key={`${keyPrefix}${i}`} className={`w-8 h-10 rounded-md border-2 flex items-center justify-center ${s ? "bg-violet-600 border-violet-500" : "bg-zinc-800 border-zinc-700"} ${bs > 0 && i % bs === 0 ? "border-l-4 border-l-cyan-400" : ""}`}>{s ? <span className="w-3 h-3 rounded-full bg-white" /> : <span className="w-1 h-1 rounded-full bg-zinc-600" />}</span>)}
+    </div>
+  );
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-stretch justify-center p-0 sm:p-3" onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <style>{`
+.ev-scroll::-webkit-scrollbar{height:9px;width:9px}
+.ev-scroll::-webkit-scrollbar-track{background:rgba(139,92,246,.12);border-radius:8px}
+.ev-scroll::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#8b5cf6,#22d3ee);border-radius:8px;border:2px solid transparent;background-clip:content-box}
+.ev-scroll::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#a78bfa,#67e8f9);background-clip:content-box}
+.ev-scroll{scrollbar-width:thin;scrollbar-color:#8b5cf6 rgba(139,92,246,.12)}
+@keyframes ev-pop{0%{transform:scale(1)}40%{transform:scale(.965)}100%{transform:scale(1)}}
+@keyframes ev-ring{0%{opacity:.85;transform:scale(.9)}100%{opacity:0;transform:scale(1.5)}}
+.ev-pop{animation:ev-pop .16s ease-out}
+.ev-ring{animation:ev-ring .45s ease-out forwards}
+`}</style>
+      <div role="dialog" aria-modal="true" aria-label="Evaluar lectura rítmica" className="w-full max-w-[1400px] h-full sm:h-auto sm:max-h-[96vh] flex flex-col rounded-none sm:rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl" style={{ background: "linear-gradient(160deg,#0b0714 0%,#120b22 45%,#0a0f1c 100%)" }}>
+        <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2.5 border-b border-zinc-800 bg-gradient-to-r from-emerald-500/10 via-violet-600/10 to-cyan-500/10">
+          <span className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center text-white bg-gradient-to-br from-emerald-500 via-cyan-500 to-violet-600 shadow-[0_0_16px_rgba(16,185,129,.45)]"><TargetIcon size={19} /></span>
+          <div className="min-w-0 mr-auto">
+            <h2 className="text-base sm:text-lg font-black text-zinc-100 leading-tight">Evaluar lectura rítmica</h2>
+            <p className="text-[10px] sm:text-[11px] text-zinc-500 truncate">{phase === "eval" ? (tool === "exec" ? "repitiendo el modelo" : "grabando tus golpes") : phase === "preview" ? "escuchando el modelo" : phase === "calib" ? "calibrando latencia" : "listo"} · tap = referencia de precisión</p>
+          </div>
+          <div className="flex items-center gap-1 bg-zinc-900/80 border border-zinc-800 rounded-full p-1">
+            {([["read", "🎯 Lectura"], ["exec", "🥁 Ejecución"], ["dict", "👂 Dictado"], ["test", "📖 Test"]] as [EvalTool, string][]).map(([k, l]) => (
+              <button key={k} onClick={() => { if (!busy) setTool(k); }} disabled={busy} className={`h-8 px-2 sm:px-3 rounded-full text-[11px] font-bold transition touch-manipulation disabled:opacity-40 ${tool === k ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow-[0_0_12px_rgba(139,92,246,.5)]" : "text-zinc-400 hover:text-zinc-100"}`}>{l}</button>
+            ))}
+          </div>
+          <button onClick={() => { const m = !muted; setMuted(m); apiRef.current.toggleMute(); }} title={muted ? "Activar todo el audio" : "Silenciar todo"} className={`h-9 w-9 flex items-center justify-center rounded-full border transition touch-manipulation ${muted ? "bg-rose-500 border-rose-500 text-white" : "bg-zinc-800 border-zinc-700 text-zinc-300 hover:border-cyan-400"}`}><SpeakerIcon muted={muted} size={16} /></button>
+          <button onClick={() => setShowHist(v => !v)} title="Historial de sesiones" className={`h-9 px-3 rounded-full text-[11px] font-bold border transition touch-manipulation ${showHist ? "bg-cyan-500 border-cyan-500 text-white" : "bg-zinc-800 border-zinc-700 text-zinc-300 hover:border-cyan-400"}`}>📊 <span className="hidden sm:inline">Historial</span> {hist.length}</button>
+          <button onClick={() => { if (!busy) onClose(); }} disabled={busy} className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition touch-manipulation disabled:opacity-30" title="Cerrar (Esc)"><CloseIcon /></button>
+        </div>
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+          <div className="lg:w-[290px] shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-800 bg-zinc-950/60 overflow-y-auto ev-scroll max-h-[34vh] lg:max-h-none p-3 space-y-3">
+            <div>
+              <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Ejercicio</span>
+              <div className="mt-1.5 space-y-2">
+                <select value={level} onChange={e => { const l = EV_LEVELS.find(x => x.id === Number(e.target.value))!; setLevel(l.id); setBpm(l.bpm); setDensity(l.density); }} disabled={busy} className={selCls}>
+                  {EV_LEVELS.map(l => <option key={l.id} value={l.id}>{l.label} — {l.desc}</option>)}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block"><span className="text-[9px] font-bold uppercase text-zinc-500">Compás</span>
+                    <select value={`${beats}/${division}`} onChange={e => { const [b, d] = e.target.value.split("/").map(Number); setBeats(b); setDivision(d); }} disabled={busy} className={selCls}>
+                      {["4/4", "3/4", "2/4", "6/8"].map(m => <option key={m} value={m}>{m}</option>)}
+                    </select></label>
+                  <label className="block"><span className="text-[9px] font-bold uppercase text-zinc-500">Compases</span>
+                    <select value={measures} onChange={e => setMeasures(Number(e.target.value))} disabled={busy} className={selCls}>{[2, 4, 8].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
+                </div>
+                <label className="block"><span className="flex justify-between text-[9px] font-bold uppercase text-zinc-500"><span>Tempo</span><span className="font-mono text-cyan-400">{bpm} bpm</span></span>
+                  <input type="range" min={50} max={140} value={bpm} disabled={busy} onChange={e => setBpm(Number(e.target.value))} className="w-full accent-cyan-500" /></label>
+                <label className="block"><span className="flex justify-between text-[9px] font-bold uppercase text-zinc-500"><span>Densidad</span><span className="font-mono text-fuchsia-400">{density}%</span></span>
+                  <input type="range" min={25} max={90} value={density} disabled={busy} onChange={e => setDensity(Number(e.target.value))} className="w-full accent-fuchsia-500" /></label>
+                <div className="flex gap-1.5">
+                  <button onClick={newSeed} disabled={busy} className="flex-1 h-8 rounded-lg text-[11px] font-bold bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white hover:brightness-110 transition touch-manipulation disabled:opacity-40">🎲 Nuevo</button>
+                  <button onClick={useCurrent} disabled={busy} className="flex-1 h-8 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-cyan-400 transition touch-manipulation disabled:opacity-40">Usar actual</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Captura</span>
+              <div className="mt-1.5 flex gap-1.5">
+                <button onClick={() => setInput("tap")} className={railBtn(input === "tap")}>⌨️ Tap · referencia</button>
+                <button onClick={() => setInput("mic")} className={`${railBtn(input === "mic")} flex items-center gap-1`}><MicIcon size={12} /> Mic</button>
+              </div>
+              {input === "mic" && (
+                <div className="mt-2 space-y-1.5">
+                  <div className="flex gap-1.5">
+                    <button onClick={() => setMicRoute("phones")} className={railBtn(micRoute === "phones")}>🎧 Audífonos</button>
+                    <button onClick={() => setMicRoute("speakers")} className={railBtn(micRoute === "speakers")}>🔊 Altavoces</button>
+                  </div>
+                  <p className="text-[9px] text-zinc-500 leading-snug">{micRoute === "phones" ? "El metrónomo no llega al micrófono: es la ruta más precisa. Recomendada." : "Cancelación de eco del navegador + filtros contra el clic del metrónomo + guarda espectral. Usa palmas (no golpes graves) y espera a que el eco se estabilice."}</p>
+                  <div className="flex items-center gap-2 text-[10px] font-bold">
+                    <span className={`w-2 h-2 rounded-full ${micOn ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,.9)]" : "bg-rose-500"}`} />
+                    <span className="text-zinc-400">{micOn ? (micMode === "worklet" ? "Worklet · ~3 ms" : "Estándar · ~15 ms") : "Sin señal · reintenta"}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-zinc-800 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-[width] duration-75" style={{ width: `${clamp(micLevel * 420, 2, 100)}%` }} /></div>
+                  <label className="block"><span className="flex justify-between text-[9px] font-bold uppercase text-zinc-500"><span>Sensibilidad</span><span className="font-mono text-emerald-400">{sens}</span></span>
+                    <input type="range" min={10} max={95} value={sens} onChange={e => setSens(Number(e.target.value))} className="w-full accent-emerald-500" /></label>
+                  <p className="text-[9px] text-amber-400/90 leading-snug">El micrófono es una aproximación calibrable. Para figuras rápidas, el tap con clic o Espacio sigue siendo la referencia.</p>
+                </div>
+              )}
+              <label className="block mt-2"><span className="text-[9px] font-bold uppercase text-zinc-500">Tolerancia</span>
+                <select value={tol} onChange={e => setTol(e.target.value)} className={selCls}>{Object.entries(EV_TOL).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
+              <button onClick={startCal} disabled={busy} className="mt-2 w-full h-8 rounded-lg text-[11px] font-bold bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:brightness-110 transition touch-manipulation disabled:opacity-40">🎚 Calibrar · {calKey()} ({offsetMs() > 0 ? "+" : ""}{offsetMs()} ms)</button>
+            </div>
+            <div>
+              <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Sistema de conteo <span className="normal-case text-zinc-600">· tú eliges la guía</span></span>
+              <select value={countStyle} onChange={e => { const v = e.target.value as CountStyle; setCountStyle(v); setCond(c => ({ ...c, syllables: v !== "off" })); }} className={`${selCls} mt-1.5`}>
+                <option value="syll">Sílabas (1 · te · 2 · te / 1 · y · e · a)</option>
+                <option value="num">Solo números de pulso (subdivides tú)</option>
+                <option value="off">Sin conteo escrito</option>
+              </select>
+              <p className="mt-1 text-[9px] text-zinc-500 leading-snug">Ningún sistema se impone: la figura actual se ilumina y tú la llamas en voz alta como prefieras.</p>
+            </div>
+            {tool === "test" && (
+              <div>
+                <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Test adaptativo</span>
+                <label className="block mt-1.5"><span className="text-[9px] font-bold uppercase text-zinc-500">Preguntas por sesión</span>
+                  <select value={nQ} onChange={e => setNQ(Number(e.target.value))} className={selCls}>{[6, 8, 10, 12].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
+                <p className="mt-1 text-[9px] text-zinc-500 leading-snug">Banco de ítems por categorías con blueprint según nivel. Tus categorías débiles reciben más peso en la próxima sesión (se guarda entre visitas).</p>
+              </div>
+            )}
+            <div>
+              <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Sesión</span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {tool === "read" && <button onClick={() => setListenModel(v => !v)} className={railBtn(listenModel)}>Escuchar modelo</button>}
+                <button onClick={() => { setMetro(v => !v); apiRef.current.setMetronome(!metro); }} className={railBtn(metro)}>Metrónomo</button>
+                <button onClick={() => setLiveFb(v => !v)} className={railBtn(liveFb)}>Feedback en vivo</button>
+                {tool === "exec" && <button onClick={() => setHideExec(v => !v)} className={railBtn(hideExec)}>Ocultar al repetir</button>}
+              </div>
+            </div>
+            <div>
+              <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Condición de lectura <span className="normal-case text-zinc-600">· se guarda</span></span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {(["colors", "ticks", "zebra", "names"] as const).map(k => (
+                  <button key={k} onClick={() => setCond(c => ({ ...c, [k]: !c[k] }))} className={railBtn(cond[k])}>{{ colors: "Colores", ticks: "Pulsos", zebra: "Zebra", names: "Nombres" }[k]}</button>
+                ))}
+              </div>
+              <label className="block mt-2"><span className="flex justify-between text-[9px] font-bold uppercase text-zinc-500"><span>Escala</span><span className="font-mono text-violet-400">{Math.round(cond.scale * 100)}%</span></span>
+                <input type="range" min={0.8} max={1.6} step={0.05} value={cond.scale} onChange={e => setCond(c => ({ ...c, scale: Number(e.target.value) }))} className="w-full accent-violet-400" /></label>
+              <button onClick={() => { setCond({ ...DEFAULT_VIEW, syllables: countStyle !== "off" }); }} className="mt-1.5 w-full h-8 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-zinc-400 hover:border-violet-400 transition touch-manipulation">↺ Vista</button>
+            </div>
+            <div className="flex gap-1.5 pt-1 border-t border-zinc-800">
+              <button onClick={() => evDownload("nexus-evaluacion.csv", evCSV(hist))} disabled={!hist.length} className="flex-1 h-8 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-emerald-400 transition touch-manipulation disabled:opacity-40">CSV</button>
+              <button onClick={() => evDownload("nexus-evaluacion.json", new Blob([JSON.stringify({ hist, mastery }, null, 2)], { type: "application/json" }))} disabled={!hist.length} className="flex-1 h-8 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-cyan-400 transition touch-manipulation disabled:opacity-40">JSON</button>
+              <button onClick={() => { setHist([]); evSaveHist([]); }} disabled={!hist.length} className="flex-1 h-8 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-rose-400 hover:border-rose-400 transition touch-manipulation disabled:opacity-40">Borrar</button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto ev-scroll p-3 sm:p-4 space-y-3">
+            {showHist ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between"><h3 className="text-sm font-black text-zinc-100">Historial · {hist.length} sesiones</h3><button onClick={() => setShowHist(false)} className="h-8 px-3 rounded-lg text-[11px] font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-violet-400 touch-manipulation">Volver</button></div>
+                {hist.length === 0 && <p className="text-sm text-zinc-500 py-8 text-center">Todavía no hay sesiones. Completa una lectura, una ejecución, un dictado o un test.</p>}
+                {hist.map(s => (
+                  <div key={s.id} className="flex items-center gap-3 p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                    <span className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center font-mono font-black text-sm ${s.score >= 85 ? "bg-emerald-500/20 text-emerald-300" : s.score >= 70 ? "bg-cyan-500/20 text-cyan-300" : s.score >= 55 ? "bg-amber-500/20 text-amber-300" : "bg-rose-500/20 text-rose-300"}`}>{s.score}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12px] font-bold text-zinc-200">{{ read: "Lectura", exec: "Ejecución", dict: "Dictado", test: "Test" }[s.tool]} · nivel {s.level} · {s.meter} · {s.bpm} bpm</div>
+                      <div className="text-[10px] text-zinc-500 truncate">{new Date(s.at).toLocaleString()} · {s.extra}</div>
+                      <div className="flex gap-1 mt-1 flex-wrap">{(["colors", "syllables", "ticks", "zebra", "names"] as const).filter(k => s.cond[k]).map(k => <span key={k} className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">{{ colors: "color", syllables: "sílabas", ticks: "pulsos", zebra: "zebra", names: "nombres" }[k]}</span>)}</div>
+                    </div>
+                    <button onClick={() => setHist(h => { const n = h.filter(x => x.id !== s.id); evSaveHist(n); return n; })} className="shrink-0 p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition touch-manipulation"><TrashIcon size={14} /></button>
+                  </div>
+                ))}
+              </div>
+            ) : !ex ? <div className="py-16 text-center text-zinc-500">Preparando ejercicio…</div> : (
+              <>
+                <div style={{ fontSize: `${cond.scale * 100}%` }}>
+                  <EvStaff ex={ex} cond={cond} report={tool === "read" || tool === "exec" ? report : null} api={api} hidden={!showScore} hiddenTitle={tool === "exec" ? "Ejecución de memoria" : undefined} countMode={countStyle} />
+                </div>
+                {(tool === "read" || tool === "exec") && showScore && (
+                  <>
+                    <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                      <div className={`w-14 h-14 shrink-0 flex items-center justify-center rounded-xl border ${liveCount > 0 ? "bg-cyan-500/15 border-cyan-400/50" : live ? "bg-violet-600/20 border-violet-500/50" : "bg-zinc-950 border-zinc-800"}`}>
+                        {liveCount > 0 ? <span className="text-2xl font-black text-cyan-300">{liveCount}</span> : live ? (live.type === "note" ? <FigureIcon figure={live.figure} size={34} color={FIGURE_STYLE[live.figure].bright} dotted={live.dotted} /> : <SilenceIcon figure={live.figure} size={34} color="#a1a1aa" dotted={live.dotted} />) : <span className="text-xl">🎼</span>}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-base sm:text-lg font-black text-zinc-100 leading-tight truncate">{liveCount > 0 ? "Conteo de entrada…" : live ? (live.type === "note" ? `${FIGURE_NAMES[live.figure]}${live.dotted ? " con puntillo" : ""}` : `Silencio de ${FIGURE_NAMES[live.figure]}`) : "Las figuras se iluminan al sonar"}</div>
+                        <div className="text-[11px] text-zinc-500">{live ? <>{countStyle === "syll" ? <>sílaba <strong className="text-amber-300 font-mono">«{live.syll}»</strong></> : countStyle === "num" ? <>pulso <strong className="text-amber-300 font-mono">{live.beat}</strong></> : "llámala como prefieras"} · compás {live.measure}{live.k > 1 ? ` · ${TUPLET_NAMES[live.k]}` : ""}</> : "Llama cada figura en voz alta mientras avanza la lectura"}</div>
+                      </div>
+                      <span className="ml-auto shrink-0 text-[9px] font-bold uppercase tracking-wider text-zinc-500">{countStyle === "syll" ? "sílabas" : countStyle === "num" ? "pulsos" : "sin conteo"}</span>
+                    </div>
+                    <div ref={stripRef} className="flex gap-1.5 overflow-x-auto ev-scroll pb-1.5">
+                      {chips.map((c, i) => (
+                        <div key={c.idx} ref={el => { chipEls.current[i] = el; }}
+                          className={`shrink-0 flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-lg border transition-colors ${i === liveChip ? "bg-violet-600 border-violet-400 text-white shadow-[0_0_14px_rgba(139,92,246,.6)]" : c.type === "note" ? "bg-zinc-900 border-zinc-700 text-zinc-300" : "bg-zinc-950 border-dashed border-zinc-800 text-zinc-500"}`}>
+                          <span className="text-[8px] font-bold opacity-70 leading-none">{c.measure}</span>
+                          {c.type === "note" ? <FigureIcon figure={c.figure} size={20} color={i === liveChip ? "#fff" : FIGURE_STYLE[c.figure].bright} dotted={c.dotted} /> : <SilenceIcon figure={c.figure} size={20} color={i === liveChip ? "#fff" : "#71717a"} dotted={c.dotted} />}
+                          {chipLabel(c) && <span className="text-[9px] font-black font-mono leading-none">{chipLabel(c)}</span>}
+                          {cond.names && <span className="text-[7.5px] font-bold uppercase leading-none opacity-70">{FIGURE_NAMES[c.figure].slice(0, 6)}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {busy && (
+                  <div className={`flex items-center gap-3 px-4 py-3 rounded-xl border ${phase === "eval" ? "bg-emerald-500/10 border-emerald-500/40" : phase === "calib" ? "bg-amber-500/10 border-amber-500/40" : "bg-cyan-500/10 border-cyan-500/40"}`}>
+                    <span className={`w-3 h-3 rounded-full animate-pulse ${phase === "eval" ? "bg-emerald-400" : phase === "calib" ? "bg-amber-400" : "bg-cyan-400"}`} />
+                    <span className="text-sm font-bold text-zinc-100">{phase === "eval" ? (tool === "exec" ? "¡Repite el patrón de memoria!" : "¡Lee y marca cada golpe!") : phase === "calib" ? "Toca junto al clic, un pulso por beat" : "Escuchando el modelo…"}</span>
+                    <span className="ml-auto font-mono text-xs text-zinc-400">{taps} taps · {elapsed.toFixed(1)} s</span>
+                    <button onClick={cancel} className="h-8 px-3 rounded-lg text-[11px] font-bold bg-rose-500/20 border border-rose-500/50 text-rose-300 hover:bg-rose-500/30 transition touch-manipulation">Cancelar</button>
+                  </div>
+                )}
+                {liveMsg && phase === "eval" && liveFb && <div className="text-center text-xs font-mono font-bold text-cyan-300">{liveMsg}</div>}
+                {calMsg && <div className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-400/40 text-sm font-bold text-amber-200">{calMsg}</div>}
+                {(tool === "read" || tool === "exec") && (
+                  <div className="grid grid-cols-1 md:grid-cols-[1fr_260px] gap-3">
+                    <button
+                      onPointerDown={e => { e.preventDefault(); registerTap(e.timeStamp || now()); }}
+                      disabled={!captureActive}
+                      key={flash}
+                      className={`ev-pop relative h-[150px] rounded-2xl border-2 font-black text-lg transition touch-manipulation select-none overflow-hidden ${captureActive ? "bg-gradient-to-br from-emerald-500/25 via-cyan-500/20 to-violet-600/25 border-emerald-400/70 text-white shadow-[0_0_40px_rgba(16,185,129,.3)] cursor-pointer" : "bg-zinc-900/70 border-zinc-800 text-zinc-600 cursor-not-allowed"}`}>
+                      <span className="relative z-10 flex flex-col items-center gap-1">
+                        <span className="text-3xl">🥁</span>
+                        <span>{captureActive ? (tool === "exec" ? "REPITE · Espacio / clic / touch" : "TOCA · Espacio / clic / touch") : "El pad se activa al comenzar"}</span>
+                        <span className="text-[11px] font-bold opacity-70">{input === "mic" ? (micRoute === "phones" ? "o aplaude · audífonos puestos" : "o aplaude · modo anti-eco") : "clic del mouse = máxima precisión"}</span>
+                      </span>
+                      {flash > 0 && <span key={`r${flash}`} className="ev-ring absolute inset-0 rounded-2xl border-4 border-emerald-300 pointer-events-none" />}
+                    </button>
+                    <div className="flex flex-col gap-2">
+                      {tool === "read" ? (
+                        <>
+                          <button onClick={startRead} disabled={busy} className="h-12 rounded-xl text-sm font-black text-white bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:brightness-110 transition shadow-[0_0_24px_rgba(16,185,129,.4)] touch-manipulation disabled:opacity-40">▶ {listenModel ? "Escuchar y leer" : "Comenzar lectura"}</button>
+                          <button onClick={preview} disabled={busy} className="h-10 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-cyan-400 transition touch-manipulation disabled:opacity-40">🔊 Solo escuchar modelo</button>
+                          <button onClick={() => { setReport(null); setPhase("idle"); }} disabled={busy || !report} className="h-10 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-violet-400 transition touch-manipulation disabled:opacity-40">↺ Reintentar mismo ejercicio</button>
+                          <div className="text-[10px] text-zinc-500 leading-snug p-2 rounded-lg bg-zinc-900/60 border border-zinc-800">Durante la lectura el patrón <strong className="text-zinc-300">no suena</strong>: solo el conteo y el metrónomo. Así se evalúa lectura, no imitación.</div>
+                        </>
+                      ) : (
+                        <>
+                          <button onClick={() => startExec(true)} disabled={busy} className="h-12 rounded-xl text-sm font-black text-white bg-gradient-to-r from-cyan-500 via-violet-600 to-fuchsia-600 hover:brightness-110 transition shadow-[0_0_24px_rgba(34,211,238,.4)] touch-manipulation disabled:opacity-40">▶ Escuchar y repetir</button>
+                          <button onClick={() => startExec(false)} disabled={busy} className="h-10 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-emerald-400 transition touch-manipulation disabled:opacity-40">🥁 Repetir directo · ya lo escuché</button>
+                          <button onClick={preview} disabled={busy} className="h-10 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-cyan-400 transition touch-manipulation disabled:opacity-40">🔊 Solo escuchar modelo {listens > 0 && `· ${listens}`}</button>
+                          <div className="text-[10px] text-zinc-500 leading-snug p-2 rounded-lg bg-zinc-900/60 border border-zinc-800">El modelo suena completo; después <strong className="text-zinc-300">se silencia</strong> y tú lo repites con el mismo tempo y conteo. El informe mide <strong className="text-zinc-300">qué tan parecido</strong> lo hiciste.</div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {(tool === "read" || tool === "exec") && report && (
+                  <div className="space-y-3">
+                    {tool === "exec" && <h3 className="text-sm font-black text-zinc-100">Comparación con el modelo · <span className="text-cyan-300">{simLabel(report.score)}</span></h3>}
+                    <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800">
+                      <svg viewBox="0 0 120 120" className="w-[130px] shrink-0">
+                        <defs><linearGradient id="evDial" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#34d399" /><stop offset="55%" stopColor="#22d3ee" /><stop offset="100%" stopColor="#a78bfa" /></linearGradient></defs>
+                        <circle cx="60" cy="60" r="50" fill="none" stroke="#27272a" strokeWidth="11" />
+                        <circle cx="60" cy="60" r="50" fill="none" stroke="url(#evDial)" strokeWidth="11" strokeLinecap="round" strokeDasharray={`${Math.PI * 100}`} strokeDashoffset={Math.PI * 100 * (1 - report.score / 100)} transform="rotate(-90 60 60)" style={{ transition: "stroke-dashoffset .7s cubic-bezier(.2,.9,.3,1)" }} />
+                        <text x="60" y="58" textAnchor="middle" fontSize="30" fontWeight="900" fill="#fafafa">{report.score}</text>
+                        <text x="60" y="76" textAnchor="middle" fontSize="10" fontWeight="800" fill="#a1a1aa">{tool === "exec" ? simLabel(report.score) : `${report.letter} · ${report.grade}`}</text>
+                      </svg>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1 w-full">
+                        {[
+                          { k: "Precisión", v: `${fmtMs(report.avgAbs)} ms`, c: "text-cyan-300" },
+                          { k: "Cobertura", v: `${Math.round(report.coverage * 100)}%`, c: "text-emerald-300" },
+                          { k: "Limpieza", v: `${Math.round(report.clean * 100)}%`, c: "text-violet-300" },
+                          { k: "Sesgo", v: `${report.bias > 0 ? "+" : ""}${fmtMs(report.bias)} ms`, c: "text-amber-300" },
+                          { k: "Estabilidad σ", v: `${fmtMs(report.stability)} ms`, c: "text-fuchsia-300" },
+                          { k: "Deriva", v: `${report.drift > 0 ? "+" : ""}${report.drift.toFixed(1)} ms/10s`, c: "text-orange-300" },
+                          { k: "Racha", v: `${report.streak}`, c: "text-emerald-300" },
+                          { k: tool === "exec" ? "Parecido interno" : "Precisión interna", v: `${report.internal}`, c: "text-cyan-300" },
+                        ].map(x => (
+                          <div key={x.k} className="p-2 rounded-lg bg-zinc-950/70 border border-zinc-800">
+                            <div className="text-[8px] font-bold uppercase tracking-wider text-zinc-500">{x.k}</div>
+                            <div className={`font-mono text-sm font-black ${x.c}`}>{x.v}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    {tool === "exec" && ex.total > 0 && (
+                      <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                        <div className="flex items-center justify-between mb-1"><h4 className="text-[11px] font-bold uppercase text-zinc-400">Modelo vs. tu repetición</h4><span className="text-[9px] text-zinc-500">violeta = modelo · colores = tu golpe · ✕ = de más</span></div>
+                        <svg viewBox="0 0 600 92" className="w-full h-[92px]">
+                          <text x="8" y="28" fontSize="10" fontWeight="800" fill="#a78bfa">Modelo</text>
+                          <line x1="70" y1="25" x2="590" y2="25" stroke="#3f3f46" strokeWidth="1" />
+                          <text x="8" y="70" fontSize="10" fontWeight="800" fill="#67e8f9">Tú</text>
+                          <line x1="70" y1="67" x2="590" y2="67" stroke="#3f3f46" strokeWidth="1" />
+                          {report.hits.map((h, i) => {
+                            const mx = 70 + (h.t / ex.total) * 520;
+                            const ox = h.obs !== null ? 70 + (h.obs / ex.total) * 520 : null;
+                            return (<g key={i}>
+                              <circle cx={mx} cy={25} r={4} fill="#a78bfa" />
+                              {ox !== null ? (<><line x1={mx} y1={29} x2={ox} y2={63} stroke="#52525b" strokeWidth="1" opacity="0.5" /><circle cx={ox} cy={67} r={4} fill={EV_VERDICT[h.v].c} /></>) : <text x={mx} y={71} textAnchor="middle" fontSize="10" fontWeight="800" fill="#f43f5e">✕</text>}
+                            </g>);
+                          })}
+                          {report.extras.map((t, i) => { const x = clamp(70 + (t / ex.total) * 520, 70, 590); return <text key={`e${i}`} x={x} y={84} textAnchor="middle" fontSize="9" fontWeight="800" fill="#fb7185">✕</text>; })}
+                        </svg>
+                      </div>
+                    )}
+                    <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                      <div className="flex items-center justify-between mb-1"><h4 className="text-[11px] font-bold uppercase text-zinc-400">Error por golpe · ms</h4><span className="text-[9px] text-zinc-500">banda = tolerancia · línea = pulso exacto</span></div>
+                      <svg viewBox="0 0 600 130" className="w-full h-[130px]">
+                        <rect x="0" y="45" width="600" height="40" fill="#22d3ee" opacity="0.08" />
+                        <line x1="0" y1="65" x2="600" y2="65" stroke="#52525b" strokeWidth="1" strokeDasharray="4 4" />
+                        {report.hits.map((h, i) => {
+                          const x = report.nExp > 1 ? (i / (report.nExp - 1)) * 580 + 10 : 300;
+                          if (h.err === null) return <g key={i}><line x1={x - 4} y1={116} x2={x + 4} y2={124} stroke="#f43f5e" strokeWidth="2" /><line x1={x + 4} y1={116} x2={x - 4} y2={124} stroke="#f43f5e" strokeWidth="2" /></g>;
+                          const y = clamp(65 - (h.err / h.tau) * 38, 6, 124);
+                          return <circle key={i} cx={x} cy={y} r="4.5" fill={EV_VERDICT[h.v].c} opacity="0.9"><title>{`${h.syll} · ${h.err > 0 ? "+" : ""}${Math.round(h.err * 1000)} ms`}</title></circle>;
+                        })}
+                        {report.extras.map((t, i) => { const x = clamp((t / Math.max(0.1, ex.total)) * 580 + 10, 4, 596); return <g key={`e${i}`} opacity="0.8"><line x1={x - 3} y1={4} x2={x + 3} y2={10} stroke="#fb7185" strokeWidth="1.6" /><line x1={x + 3} y1={4} x2={x - 3} y2={10} stroke="#fb7185" strokeWidth="1.6" /></g>; })}
+                      </svg>
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {Object.entries(EV_VERDICT).map(([k, v]) => <span key={k} className="flex items-center gap-1 text-[9px] font-bold text-zinc-400"><span className="w-2 h-2 rounded-full" style={{ background: v.c }} />{v.label}</span>)}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[["Por sílaba de conteo", report.bySyll], ["Por figura", report.byFig]].map(([title, rows]) => (
+                        <div key={title as string} className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                          <h4 className="text-[11px] font-bold uppercase text-zinc-400 mb-2">{title as string}</h4>
+                          <div className="space-y-1.5">
+                            {(rows as { k: string; n: number; ms: number }[]).slice(0, 6).map(r => (
+                              <div key={r.k} className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-[11px] font-black text-zinc-300 truncate">{r.k}</span>
+                                <div className="flex-1 h-2.5 rounded-full bg-zinc-800 overflow-hidden"><div className="h-full rounded-full" style={{ width: `${clamp((r.ms / 160) * 100, 4, 100)}%`, background: r.ms < 40 ? "#34d399" : r.ms < 80 ? "#fbbf24" : "#fb7185" }} /></div>
+                                <span className="w-16 shrink-0 text-right font-mono text-[10px] font-bold text-zinc-400">{fmtMs(r.ms)} ms</span>
+                              </div>
+                            ))}
+                            {!(rows as any[]).length && <p className="text-[11px] text-zinc-500">Sin golpes emparejados.</p>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="p-3 rounded-xl bg-gradient-to-br from-violet-600/10 to-cyan-500/10 border border-violet-500/30">
+                      <h4 className="text-[11px] font-bold uppercase text-violet-300 mb-1.5">Para mejorar</h4>
+                      <ul className="space-y-1">{report.tips.map((t, i) => <li key={i} className="flex gap-2 text-[12px] text-zinc-300"><span className="text-cyan-400 font-bold">→</span>{t}</li>)}</ul>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button onClick={() => { setReport(null); setPhase("idle"); }} className="h-10 px-4 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-200 hover:border-violet-400 transition touch-manipulation">↺ {tool === "exec" ? "Repetir otra vez" : "Reintentar"}</button>
+                      {tool === "exec" && <button onClick={preview} disabled={busy} className="h-10 px-4 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-200 hover:border-cyan-400 transition touch-manipulation disabled:opacity-40">🔊 Oír el modelo</button>}
+                      <button onClick={newSeed} className="h-10 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:brightness-110 transition touch-manipulation">🎲 Nuevo ejercicio</button>
+                      {report.score >= 85 && level < 4 && <button onClick={() => { const l = EV_LEVELS[level]; setLevel(l.id); setBpm(l.bpm); setDensity(l.density); setReport(null); }} className="h-10 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-500 to-cyan-500 hover:brightness-110 transition touch-manipulation">⬆ Subir a nivel {level + 1}</button>}
+                    </div>
+                  </div>
+                )}
+                {tool === "dict" && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button onClick={preview} disabled={busy} className="h-11 px-5 rounded-xl text-sm font-black text-white bg-gradient-to-r from-cyan-500 to-violet-600 hover:brightness-110 transition shadow-[0_0_20px_rgba(34,211,238,.35)] touch-manipulation disabled:opacity-40">🔊 Escuchar patrón {listens > 0 && `· ${listens}`}</button>
+                      <button onClick={checkDict} disabled={busy} className="h-11 px-5 rounded-xl text-sm font-black text-white bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 transition touch-manipulation disabled:opacity-40">✓ Comprobar</button>
+                      <button onClick={() => { setDictAns(new Array(ex.sm.totalSteps).fill(0)); setDictRep(null); setReveal(false); }} className="h-11 px-4 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-rose-400 transition touch-manipulation">Limpiar</button>
+                      <button onClick={() => setReveal(v => !v)} className="h-11 px-4 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-300 hover:border-amber-400 transition touch-manipulation">{reveal ? "Ocultar respuesta" : "Ver respuesta"}</button>
+                    </div>
+                    <div className="overflow-x-auto ev-scroll p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                      <div className="flex gap-3 min-w-max">
+                        {ex.sm.segs.map(seg => (
+                          <div key={seg.idx} className="shrink-0">
+                            <div className="text-[9px] font-bold uppercase text-zinc-500 mb-1">Compás {seg.idx + 1}</div>
+                            <div className="flex">
+                              {Array.from({ length: seg.steps }, (_, i) => {
+                                const g = seg.start + i; const on = dictAns[g] ? 1 : 0;
+                                const st = dictRep?.cells[g];
+                                const bg = st === "hit" ? "bg-emerald-500/30 border-emerald-400" : st === "miss" ? "bg-rose-500/25 border-rose-400" : st === "extra" ? "bg-amber-500/25 border-amber-400" : on ? "bg-violet-600 border-violet-500" : "bg-zinc-800 border-zinc-700 hover:border-violet-400";
+                                const beatStart = i % seg.meter.beatSteps === 0;
+                                return (
+                                  <button key={g} onClick={() => setDictAns(a => { const n = [...a]; n[g] = n[g] ? 0 : 1; return n; })}
+                                    className={`w-9 h-12 border-2 ${beatStart ? "border-l-4 border-l-zinc-500" : ""} ${bg} transition touch-manipulation flex flex-col items-center justify-center gap-0.5`}
+                                    title={`Paso ${g + 1} · ${ex.sylls[g]}`}>
+                                    {countStyle === "syll" && <span className="text-[8px] font-bold text-zinc-400">{ex.sylls[g]}</span>}
+                                    {on ? <span className="w-3 h-3 rounded-full bg-white" /> : <span className="w-1 h-1 rounded-full bg-zinc-600" />}
+                                    {st === "miss" && <span className="text-[8px] font-black text-rose-300">falta</span>}
+                                    {st === "extra" && <span className="text-[8px] font-black text-amber-300">sobra</span>}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    {dictRep && (
+                      <div className="flex flex-wrap items-center gap-3 p-4 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                        <span className={`w-14 h-14 rounded-2xl flex items-center justify-center font-mono font-black text-lg ${dictRep.score >= 85 ? "bg-emerald-500/20 text-emerald-300" : dictRep.score >= 60 ? "bg-amber-500/20 text-amber-300" : "bg-rose-500/20 text-rose-300"}`}>{dictRep.score}</span>
+                        <div className="text-sm text-zinc-300"><strong className="text-emerald-300">{dictRep.correct}</strong> de {dictRep.nT} golpes correctos · <strong className="text-rose-300">{dictRep.missed}</strong> omitidos · <strong className="text-amber-300">{dictRep.extra}</strong> de más · {listens} escuchas</div>
+                        <button onClick={newSeed} className="ml-auto h-10 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:brightness-110 transition touch-manipulation">🎲 Otro dictado</button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {tool === "test" && qs.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      {qs.map((_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${qAns[i] === null ? (i === qi ? "bg-violet-500" : "bg-zinc-800") : qAns[i] === qs[i].answer ? "bg-emerald-500" : "bg-rose-500"}`} />)}
+                      <span className="text-[11px] font-mono font-bold text-zinc-400">{qi + 1}/{qs.length}</span>
+                    </div>
+                    {!qDone ? (
+                      <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border" style={{ color: EV_CAT_COLOR[qs[qi].cat], borderColor: `${EV_CAT_COLOR[qs[qi].cat]}66`, background: `${EV_CAT_COLOR[qs[qi].cat]}1a` }}>{EV_CAT_LABEL[qs[qi].cat]}</span>
+                          <span className="text-[9px] font-bold text-zinc-500">dificultad {"●".repeat(qs[qi].diff)}{"○".repeat(3 - qs[qi].diff)}</span>
+                        </div>
+                        <h3 className="text-base font-black text-zinc-100">{qs[qi].prompt}</h3>
+                        {qs[qi].fig && <div className="flex justify-center py-2">{qs[qi].rest ? <SilenceIcon figure={qs[qi].fig!} size={64} color="#e4e4e7" dotted={qs[qi].dotted} /> : <FigureIcon figure={qs[qi].fig!} size={64} color="#e4e4e7" dotted={qs[qi].dotted} />}</div>}
+                        {qs[qi].steps && renderGrid(qs[qi].steps!, ex.sm.segs[0]?.meter.beatSteps ?? 4, "s")}
+                        {qs[qi].grids && (
+                          <div className="space-y-2">
+                            {qs[qi].grids!.map((g, gi) => (
+                              <div key={gi} className="p-2 rounded-lg bg-zinc-950/60 border border-zinc-800">
+                                <div className="text-[9px] font-bold uppercase text-zinc-500 mb-0.5">{g.label}</div>
+                                {renderGrid(g.steps, g.bs, `g${gi}`)}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {qs[qi].options.map((o, i) => {
+                            const chosen = qAns[qi]; const right = qs[qi].answer;
+                            const cls = chosen === null ? "bg-zinc-800 border-zinc-700 text-zinc-200 hover:border-violet-400" : i === right ? "bg-emerald-500/25 border-emerald-400 text-emerald-200" : i === chosen ? "bg-rose-500/25 border-rose-400 text-rose-200" : "bg-zinc-800 border-zinc-700 text-zinc-500";
+                            return <button key={i} onClick={() => answerQ(i)} disabled={chosen !== null} className={`min-h-12 px-4 py-2 rounded-xl border-2 text-sm font-bold text-left transition touch-manipulation ${cls}`}>{o}{chosen !== null && i === right && " ✓"}{chosen === i && i !== right && " ✕"}</button>;
+                          })}
+                        </div>
+                        {qAns[qi] !== null && (
+                          <div className="flex items-center gap-3">
+                            <p className="flex-1 text-[12px] text-zinc-400">{qs[qi].explain}</p>
+                            <button onClick={() => setQi(i => Math.min(qs.length - 1, i + 1))} className="h-10 px-5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:brightness-110 transition touch-manipulation">{qi === qs.length - 1 ? "Ver resultado" : "Siguiente →"}</button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
+                        <div className="text-center space-y-1">
+                          <div className={`text-5xl font-black ${testScore >= 85 ? "text-emerald-300" : testScore >= 60 ? "text-amber-300" : "text-rose-300"}`}>{testScore}</div>
+                          <p className="text-sm text-zinc-300">{qAns.filter((a, k) => a === qs[k].answer).length} de {qs.length} correctas · {testScore >= 85 ? "Lectura teórica sólida." : testScore >= 60 ? "Vas bien: el próximo test reforzará tus categorías débiles." : "El próximo test se concentrará en lo que más te costó."}</p>
+                        </div>
+                        <div className="space-y-2">
+                          <h4 className="text-[11px] font-bold uppercase text-zinc-400">Esta sesión por categoría</h4>
+                          {sessionCats.map(c => (
+                            <div key={c.cat} className="flex items-center gap-2">
+                              <span className="w-40 shrink-0 text-[11px] font-bold truncate" style={{ color: EV_CAT_COLOR[c.cat] }}>{EV_CAT_LABEL[c.cat]}</span>
+                              <div className="flex-1 h-2.5 rounded-full bg-zinc-800 overflow-hidden"><div className="h-full rounded-full" style={{ width: `${(c.ok / c.n) * 100}%`, background: EV_CAT_COLOR[c.cat] }} /></div>
+                              <span className="w-12 shrink-0 text-right font-mono text-[10px] font-bold text-zinc-400">{c.ok}/{c.n}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="space-y-2 pt-2 border-t border-zinc-800">
+                          <h4 className="text-[11px] font-bold uppercase text-zinc-400">Dominio acumulado <span className="normal-case font-semibold text-zinc-600">· guía el próximo test</span></h4>
+                          {EV_CATS.filter(c => mastery[c]?.n).map(c => (
+                            <div key={c} className="flex items-center gap-2">
+                              <span className="w-40 shrink-0 text-[11px] font-bold truncate text-zinc-400">{EV_CAT_LABEL[c]}</span>
+                              <div className="flex-1 h-2 rounded-full bg-zinc-800 overflow-hidden"><div className="h-full rounded-full opacity-70" style={{ width: `${(mastery[c].ok / mastery[c].n) * 100}%`, background: EV_CAT_COLOR[c] }} /></div>
+                              <span className="w-16 shrink-0 text-right font-mono text-[10px] font-bold text-zinc-500">{Math.round((mastery[c].ok / mastery[c].n) * 100)}% · {mastery[c].n}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex justify-center gap-2 flex-wrap">
+                          <button onClick={() => { const items = buildEvTest(ex, evSeed(), level, nQ, masteryRef.current); setQs(items); setQi(0); setQAns(new Array(items.length).fill(null)); }} className="h-10 px-5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:brightness-110 transition touch-manipulation">Otro test adaptativo</button>
+                          <button onClick={() => { setMastery({}); evSaveMastery({}); }} className="h-10 px-4 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-400 hover:border-rose-400 transition touch-manipulation">Reiniciar dominio</button>
+                          <button onClick={() => setTool("read")} className="h-10 px-5 rounded-xl text-xs font-bold bg-zinc-800 border border-zinc-700 text-zinc-200 hover:border-emerald-400 transition touch-manipulation">Ir a lectura 🎯</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // COMPONENTE PRINCIPAL
 // ═══════════════════════════════════════════════════════════════════════════
 interface Toast { msg: string; action?: { label: string; fn: () => void } }
@@ -8696,6 +9873,7 @@ const [showCreate, setShowCreate] = useState(false);
 const [showHelp, setShowHelp] = useState(false);
 const [showFullScore, setShowFullScore] = useState(false);
 const [showPerf, setShowPerf] = useState(false);
+const [showEval, setShowEval] = useState(false);
 const [quality, setQuality] = useState<Quality>("balanced");
 const [lite, setLite] = useState(false);
 const [autoTune, setAutoTune] = useState(true);
@@ -8743,6 +9921,8 @@ const paintCacheRef = useRef(new Map<string, (i: number, shift: boolean, alt: bo
 const cycleCacheRef = useRef(new Map<string, (i: number) => void>());
 const editCacheRef = useRef(new Map<string, (el: NotationElement, stepIdx?: number, shift?: boolean) => void>());
 const gridStatsRef = useRef({ visibleSteps: 64 });
+const evalSnapRef = useRef<any>(null);
+const viewRef = useRef(view); viewRef.current = view;
 const binEffIdx = Math.max(FIGURE_ORDER.indexOf(baseFigure), Math.round(Math.log2(timeSig.division)));
 const meter = useMemo(() => makeMeter(timeSig.beats, timeSig.division, binEffIdx, tuplet), [timeSig.beats, timeSig.division, binEffIdx, tuplet]);
 const effIdx = meter.effIdx;
@@ -8888,13 +10068,13 @@ setToast({ msg: "Ajustes de Crear patrón restaurados" });
 const toggleLite = useCallback(() => { setLite(v => !v); }, []);
 const setLiteValue = useCallback((v: boolean) => { setLite(v); }, []);
 useEffect(() => {
-if (!focusedTrackId && !showCreate && !showHelp && !showFullScore && !showPerf) return;
-const handleKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") { setShowCreate(false); setShowHelp(false); setShowFullScore(false); setShowPerf(false); setFocusedTrackId(null); } };
+if (!focusedTrackId && !showCreate && !showHelp && !showFullScore && !showPerf && !showEval) return;
+const handleKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") { setShowCreate(false); setShowHelp(false); setShowFullScore(false); setShowPerf(false); setShowEval(false); setFocusedTrackId(null); } };
 window.addEventListener("keydown", handleKeyDown);
 const prevOverflow = document.body.style.overflow;
 document.body.style.overflow = "hidden";
 return () => { window.removeEventListener("keydown", handleKeyDown); document.body.style.overflow = prevOverflow; };
-}, [focusedTrackId, showCreate, showHelp, showFullScore, showPerf]);
+}, [focusedTrackId, showCreate, showHelp, showFullScore, showPerf, showEval]);
 useEffect(() => {
 const h = (e: KeyboardEvent) => {
 const tag = (e.target as HTMLElement | null)?.tagName;
@@ -9689,6 +10869,74 @@ const onMetronome = useCallback(() => setMetronomeOn(v => !v), []);
 const onMasterMute = useCallback(() => setMasterMute(v => !v), []);
 const onBpm = useCallback((v: number) => setBpm(v), []);
 const onSelectMeasure = useCallback((m: number) => { setSelectedMeasure(m); }, []);
+// ── PUENTE DE EVALUACIÓN: ancla de reloj exacta + snapshot del secuenciador ──
+const audioToPerf = useCallback((t: number) => {
+const ctx = getRawAudioContext();
+if (!ctx) return now() + t * 1000;
+try {
+const ts = (ctx as any).getOutputTimestamp?.();
+if (ts && ts.contextTime > 0) return ts.performanceTime + (t - ts.contextTime) * 1000;
+} catch {}
+return now() + (t - ctx.currentTime) * 1000;
+}, [getRawAudioContext]);
+const evalApi = useMemo<EvalApi>(() => {
+const applyPayload = (e: EvExercise) => {
+const bEff = Math.max(FIGURE_ORDER.indexOf(e.baseFigure), Math.round(Math.log2(e.timeSig.division)));
+const targetSm = buildSegMap(e.form, e.measures, e.timeSig.beats, e.timeSig.division, bEff, 1, e.bpm);
+sigRef.current = segSignature(targetSm);
+prevSegsRef.current = targetSm.segs.map(s => ({ start: s.start, steps: s.steps, beatSteps: s.meter.beatSteps, groups: s.meter.groups }));
+setTracks([{ ...e.track, muted: false, solo: false }]);
+setForm(e.form); setMeasures(e.measures); setTimeSig(e.timeSig); setBaseFigure(e.baseFigure);
+setTuplet(1); setSwing(50); setSwingLevel("8n"); setBpm(e.bpm);
+setLoopEnabled(false); setLoopStart(1); setLoopEnd(e.measures);
+setCountIn(true); setView(e.condition); setFigureFocus(null); setFocusedTrackId(null);
+};
+return {
+enter: () => {
+evalSnapRef.current = { tracks: tracksRef.current, form: formRef.current, timeSig, baseFigure, measures: measuresRef.current, tuplet, swing, swingLevel, bpm, loopEnabled, loopStart, loopEnd, countIn, metronomeOn, masterMute, view: viewRef.current, sig: sigRef.current, prevSegs: prevSegsRef.current };
+pushHistory(); stopPlayback();
+},
+exit: () => {
+const s = evalSnapRef.current; if (!s) return; evalSnapRef.current = null;
+stopPlayback();
+sigRef.current = s.sig; prevSegsRef.current = s.prevSegs;
+setTracks(s.tracks); setForm(s.form); setTimeSig(s.timeSig); setBaseFigure(s.baseFigure); setMeasures(s.measures);
+setTuplet(s.tuplet); setSwing(s.swing); setSwingLevel(s.swingLevel); setBpm(s.bpm);
+setLoopEnabled(s.loopEnabled); setLoopStart(s.loopStart); setLoopEnd(s.loopEnd);
+setCountIn(s.countIn); setMetronomeOn(s.metronomeOn); setMasterMute(s.masterMute); setView(s.view);
+},
+load: applyPayload,
+play: async (mode, metroOn) => {
+setMetronomeOn(metroOn); setMasterMute(false); setCountIn(true); setLoopEnabled(false);
+setTracks(ts => ts.map(t => ({ ...t, muted: mode === "eval", solo: false })));
+await Tone.start();
+await new Promise(r => setTimeout(r, 110));
+Tone.Transport.stop(); Tone.Transport.position = 0;
+renderer.resetPlayback();
+const tStart = Tone.now() + 0.18;
+Tone.Transport.start(tStart);
+setIsPlaying(true);
+const S = smRef.current, P = playRef.current, off = offsetRef.current, ppq = timeMapRef.current.ppq;
+const countInSec = (off / ppq) * (60 / (S.segs[0]?.tempo ?? 90));
+const { total } = playSeconds(S, P);
+return { t0: audioToPerf(tStart + countInSec), total, countIn: countInSec };
+},
+stop: () => stopPlayback(),
+setView: v => setView(v),
+setMetronome: v => setMetronomeOn(v),
+toggleMute: () => setMasterMute(v => !v),
+isMuted: () => masterMute,
+onFrame: clock.onFrame,
+rawCtx: getRawAudioContext,
+toast: m => setToast({ msg: m }),
+current: () => {
+const ts = tracksRef.current; if (!ts.length) return null;
+const t = ts.find(x => x.id === focusedTrackId) ?? ts[0];
+return describeEval(t, formRef.current, smRef.current, playRef.current, timeMapRef.current, viewRef.current, { measures: measuresRef.current, bpm, timeSig, baseFigure, level: 0, seed: 0, source: "current" });
+},
+};
+}, [timeSig, baseFigure, tuplet, swing, swingLevel, bpm, loopEnabled, loopStart, loopEnd, countIn, metronomeOn, masterMute, focusedTrackId, pushHistory, stopPlayback, renderer, clock, getRawAudioContext, audioToPerf]);
+const onCloseEval = useCallback(() => setShowEval(false), []);
 const tp = useMemo<TransportProps>(() => ({
 clock, isPlaying, onTogglePlay: togglePlay, onStop: stopPlayback,
 countIn, onCountIn, metronomeOn, onMetronome, metroVolume, onMetroVolume: setMetroVolume,
@@ -9751,6 +10999,7 @@ return (
 <button onClick={onShowPerf} title="Rendimiento medido y límite de pistas" className="h-10 w-10 flex items-center justify-center rounded-full bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-300 hover:text-cyan-600 hover:border-cyan-400 transition touch-manipulation"><GaugeIcon /></button>
 <button onClick={() => setShowHelp(true)} title="Guía" className="h-10 w-10 flex items-center justify-center rounded-full bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-300 hover:text-violet-600 hover:border-violet-400 transition touch-manipulation"><HelpIcon /></button>
 <button onClick={onOpenScore} title="Abrir el score del director" className="h-10 px-4 rounded-full text-sm font-bold border border-cyan-400/60 text-cyan-700 dark:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 transition flex items-center gap-2 touch-manipulation"><ScoreIcon size={16} /><span className="hidden sm:inline">Score</span></button>
+<button onClick={() => setShowEval(true)} title="Evaluar lectura rítmica · tapping, micrófono, dictado y test" className="h-10 px-4 rounded-full text-sm font-bold text-white bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:brightness-110 transition shadow-[0_0_22px_rgba(16,185,129,.4)] flex items-center gap-2 touch-manipulation"><TargetIcon size={16} /> <span className="hidden sm:inline">Evaluar</span></button>
 <button onClick={openCreate} className="h-10 px-4 rounded-full text-sm font-bold text-white bg-gradient-to-r from-violet-600 via-fuchsia-600 to-violet-600 hover:brightness-110 transition shadow-[0_0_22px_rgba(139,92,246,.45)] flex items-center gap-2 touch-manipulation">🎲 <span className="hidden sm:inline">Crear patrón</span></button>
 </div>
 </div>
@@ -9817,8 +11066,9 @@ onGoto={gotoPart} onOpenScore={onOpenScoreFromPart} onClose={onClosePart}
 {showPerf && (
 <CapacityPanel perf={perf} trackCount={tracks.length} lite={lite} onLite={setLiteValue} quality={quality} onQuality={setQuality} autoTune={autoTune} onAutoTune={setAutoTune} onClose={onClosePerf} visibleSteps={Math.min(gridStatsRef.current.visibleSteps, totalSteps)} totalSteps={totalSteps} stepsPerSecond={stepsPerSecond} effFigureName={FIGURE_NAMES[effFigure]} measures={sm.segs.length} />
 )}
+{showEval && <EvalSuite api={evalApi} onClose={onCloseEval} />}
 {toast && (
-<div className="fixed bottom-4 left-1/2 z-[60] nx-toast" style={{ transform: "translateX(-50%)" }}>
+<div className="fixed bottom-4 left-1/2 z-[80] nx-toast" style={{ transform: "translateX(-50%)" }}>
 <div className="flex items-center gap-3 px-4 py-2.5 rounded-full bg-zinc-900/95 text-white border border-violet-500/40 shadow-[0_0_30px_rgba(139,92,246,.45)]">
 {exporting && <span className="w-3.5 h-3.5 rounded-full border-2 border-cyan-300 border-t-transparent animate-spin" />}
 <span className="text-sm font-semibold whitespace-nowrap">{toast.msg}</span>
